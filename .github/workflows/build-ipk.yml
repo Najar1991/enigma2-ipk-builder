@@ -152,12 +152,27 @@ jobs:
           set -e
           source "$BD/env.source"
           cd "$BD"
+          echo "=== bitbake version / path ==="
+          command -v bitbake || { echo "::error::bitbake not on PATH"; exit 1; }
+          bitbake --version 2>&1 | head -2 || true
+          echo
+          echo "=== bitbake -e enigma2 (capture stderr) ==="
+          if ! bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err; then
+            echo "::error::bitbake -e enigma2 failed"
+            echo "--- stderr (last 80 lines) ---"
+            tail -80 /tmp/bb-e.err || true
+            echo "--- stdout (last 40 lines) ---"
+            tail -40 /tmp/bb-e.txt || true
+            exit 1
+          fi
+          echo "parsed OK, $(wc -l < /tmp/bb-e.txt) lines"
+          echo
           echo "=== resolved identity ==="
-          bitbake -e enigma2 2>/dev/null | grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH)=" | sort
+          grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH)=" /tmp/bb-e.txt | sort || true
           echo
           echo "=== source pin ==="
-          SRCREV=$(bitbake -e enigma2 2>/dev/null | sed -n 's/^SRCREV="\(.*\)"/\1/p')
-          URI=$(bitbake -e enigma2 2>/dev/null | sed -n 's/^SRC_URI="\(.*\)"/\1/p')
+          SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
+          URI=$(grep -m1 '^SRC_URI=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
           echo "SRCREV  = $SRCREV"
           echo "SRC_URI = $URI"
           echo
