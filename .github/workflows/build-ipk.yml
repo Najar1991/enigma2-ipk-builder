@@ -178,6 +178,28 @@ jobs:
           test -f "$BD/conf/local.conf" || { echo "::error::local.conf missing"; exit 1; }
           echo "dir=$BD" >> "$GITHUB_OUTPUT"
 
+      # Keep the expensive toolchain/native tasks between runs. Without this
+      # every retry rebuilds gcc-cross-arm (20m), cmake-native (18m), glibc
+      # etc from scratch (~2.5h). With a warm cache only enigma2 itself is
+      # rebuilt (a few minutes). The cache key includes the pinned build
+      # enviroment + machine + distro, so a change in any of them forces a
+      # clean rebuild instead of reusing incompatible objects.
+      - name: Restore bitbake sstate cache
+        id: sstate
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.resolve.outputs.dir }}/sstate-cache
+          key: sstate-${{ env.BUILD_ENV_SHA }}-${{ inputs.machinebuild }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}
+          restore-keys: |
+            sstate-${{ env.BUILD_ENV_SHA }}-${{ inputs.machinebuild }}-${{ inputs.distro }}-
+            sstate-${{ env.BUILD_ENV_SHA }}-
+
+      - name: Report sstate cache status
+        run: |
+          echo "cache hit: ${{ steps.sstate.outputs.cache-hit }}"
+          du -sh "${{ steps.resolve.outputs.dir }}/sstate-cache" 2>/dev/null || echo "  (empty - first build)"
+
       - name: Verify machine + recipe resolved correctly
         env:
           BD: ${{ steps.resolve.outputs.dir }}
@@ -230,6 +252,8 @@ jobs:
           set -e
           source "$BD/env.source"
           cd "$BD"
+          echo "=== sstate summary before build ==="
+          du -sh "$BD/sstate-cache" 2>/dev/null || echo "  (no sstate yet - cold build)"
           echo "=== bitbake enigma2 (package only, no image) ==="
           time bitbake enigma2
 
@@ -250,6 +274,16 @@ jobs:
           fi
           echo "--- collected ---"
           ls -la out/ || true
+
+      # Save even when the build failed: toolchain/native tasks completed
+      # before enigma2's compile error are still valid and reusable.
+      - name: Save bitbake sstate cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.resolve.outputs.dir }}/sstate-cache
+          key: ${{ steps.sstate.outputs.cache-primary-key }}
 
       - name: Build report
         if: always()
