@@ -123,6 +123,17 @@ jobs:
           echo "--- layer contents ---"
           find build-enviroment/meta-local/recipes-local -type f | sort
 
+      # oe-alliance-core@fc4ea85 has a broken perl one-liner in the
+      # base-files bbappend (mountboot fstab injection). BitBake expands the
+      # literal \n into a real newline, so perl sees a 2-line script and dies
+      # with "Scalar found where operator expected ... qq(-p destination)".
+      # Replace it with the equivalent sed before any task runs.
+      - name: Fix base-files fstab injection (perl syntax error)
+        run: |
+          BB=build-enviroment/meta-oe-alliance/meta-oe/recipes-core/base-files/base-files_3.0.14.bbappend
+          test -f "$BB" || { echo "::error::$BB missing"; exit 1; }
+          python3 meta-local/fix-base-files.py "$BB"
+
       - name: Apply SRCREV override
         run: |
           BB=build-enviroment/meta-local/recipes-local/enigma2/enigma2.bbappend
