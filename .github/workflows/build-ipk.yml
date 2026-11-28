@@ -36,7 +36,9 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # Ubuntu 24.04 blocks unprivileged user namespaces via AppArmor, which
+    # BitBake needs for fakeroot. 22.04 does not have that restriction.
+    runs-on: ubuntu-22.04
     timeout-minutes: 350
 
     steps:
