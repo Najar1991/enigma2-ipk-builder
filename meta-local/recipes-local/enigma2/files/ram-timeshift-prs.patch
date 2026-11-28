@@ -848,10 +848,11 @@ diff --git a/lib/dvb/filepush.h b/lib/dvb/filepush.h
 index b95d171..8cb9fba 100644
 --- a/lib/dvb/filepush.h
 +++ b/lib/dvb/filepush.h
-@@ -8,6 +8,9 @@
+@@ -8,6 +8,10 @@
  #include <sys/types.h>
  #include <lib/base/rawfile.h>
  
++#include <atomic>
 +#define FLAGBIT_TIMESHIFT  (1 << 0)
 +#define FLAGBIT_RAM_MODE   (1 << 1)
 +
