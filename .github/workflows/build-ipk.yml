@@ -1,0 +1,242 @@
+name: Build enigma2 ipk (RAM timeshift + PRS)
+
+# Builds ONLY the enigma2 package for OpenBh 6.0 / novaler4k, on top of the
+# exact source revision that OpenBh 6.0.005 shipped with, plus the two PRs
+# that were merged on 2026-11-22 and then dropped from the branch history.
+#
+# Output: enigma2_*.ipk (arch = novaler4k) as a workflow artifact.
+# Nothing is flashed. Nothing is installed automatically.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machinebuild:
+        description: 'MACHINEBUILD to build for'
+        required: true
+        default: 'novaler4k'
+      distro:
+        description: 'DISTRO'
+        required: true
+        default: 'openbh'
+      enigma2_srcrev:
+        description: 'enigma2 commit to build (default = 6.0.005 release)'
+        required: true
+        default: 'e7c063e19f765cff314380ea7fb3fbbf7043d4e8'
+      skip_patch:
+        description: 'Build WITHOUT the timeshift patch (control run)'
+        required: true
+        type: boolean
+        default: false
+
+env:
+  # Pinned so the resulting binary links against the same library versions
+  # the box already has. b624360e is the build-enviroment commit from
+  # 2026-10-24, the same day OpenBh 6.0.005 was released.
+  BUILD_ENV_SHA: 'b624360e5217787b8ef089575182f6a1fdd2d4e5'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Free disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 6144
+          temp-reserve-mb: 1024
+          swap-size-mb: 8192
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Show disk after cleanup
+        run: |
+          df -h /
+          echo "---"
+          free -h
+          echo "---"
+          nproc
+
+      - name: Install host packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y \
+            gawk wget git diffstat unzip texinfo gcc build-essential chrpath \
+            socat cpio python3 python3-pip python3-pexpect xz-utils debianutils \
+            iputils-ping python3-git python3-jinja2 libegl1-mesa libsdl1.2-dev \
+            xterm python3-subunit mesa-common-dev zstd liblz4-tool file locales \
+            libncurses5-dev libncursesw5-dev rsync bc lz4 fakeroot \
+            python3-websockets python3-newt
+          sudo locale-gen en_US.UTF-8
+
+      - name: Checkout build-enviroment (pinned)
+        run: |
+          git clone --branch 6.0 https://github.com/oe-alliance/build-enviroment.git
+          cd build-enviroment
+          # -B keeps the branch NAME at 6.0 while pointing at the pinned commit.
+          # A detached HEAD would break `make update-versions`, which derives
+          # the distro-versions branch from `git rev-parse --abbrev-ref HEAD`.
+          git checkout -B 6.0 "${BUILD_ENV_SHA}"
+          echo "build-enviroment HEAD : $(git rev-parse HEAD)"
+          echo "  expected            : ${BUILD_ENV_SHA}"
+          echo "  branch              : $(git rev-parse --abbrev-ref HEAD)"
+          test "$(git rev-parse HEAD)" = "${BUILD_ENV_SHA}"
+
+      - name: Fetch submodules (pinned by the commit)
+        run: |
+          cd build-enviroment
+          git submodule sync --recursive
+          git submodule update --init --recursive
+          echo "--- pinned submodules ---"
+          git submodule status
+
+      - name: Inject local layer (enigma2 patch + SRCREV pin)
+        run: |
+          mkdir -p build-enviroment/meta-local/recipes-local/enigma2/files
+          cp -v meta-local/recipes-local/enigma2/enigma2.bbappend \
+                build-enviroment/meta-local/recipes-local/enigma2/
+          cp -v meta-local/recipes-local/enigma2/files/ram-timeshift-prs.patch \
+                build-enviroment/meta-local/recipes-local/enigma2/files/
+          echo "--- layer contents ---"
+          find build-enviroment/meta-local/recipes-local -type f | sort
+
+      - name: Apply SRCREV override
+        run: |
+          BB=build-enviroment/meta-local/recipes-local/enigma2/enigma2.bbappend
+          if [ "${{ inputs.skip_patch }}" = "true" ]; then
+            echo "Control run: dropping the patch, keeping the SRCREV pin"
+            sed -i '/ram-timeshift-prs.patch/d' "$BB"
+          fi
+          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
+          echo "--- final bbappend ---"
+          cat "$BB"
+
+      - name: Initialise build environment
+        run: |
+          cd build-enviroment
+          MACHINE="${{ inputs.machinebuild }}" \
+          DISTRO="${{ inputs.distro }}" \
+          DISTRO_TYPE=release \
+          make init
+
+      # BUILD_DIR is keyed on the resolved MACHINE (multibox), not on
+      # MACHINEBUILD (novaler4k). Never assume or reconstruct the path -
+      # locate the env.source file that make actually generated.
+      - name: Resolve build directory
+        id: resolve
+        run: |
+          set -e
+          cd build-enviroment
+          mapfile -t FOUND < <(find builds -name env.source -printf '%h\n' 2>/dev/null)
+          echo "--- env.source candidates ---"
+          printf '%s\n' "${FOUND[@]:-none}"
+          if [ "${#FOUND[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one env.source, found ${#FOUND[@]}"
+            exit 1
+          fi
+          BD="$(pwd)/${FOUND[0]}"
+          echo "build dir = $BD"
+          test -f "$BD/conf/local.conf" || { echo "::error::local.conf missing"; exit 1; }
+          echo "dir=$BD" >> "$GITHUB_OUTPUT"
+
+      - name: Verify machine + recipe resolved correctly
+        env:
+          BD: ${{ steps.resolve.outputs.dir }}
+        run: |
+          set -e
+          source "$BD/env.source"
+          cd "$BD"
+          echo "=== resolved identity ==="
+          bitbake -e enigma2 2>/dev/null | grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH)=" | sort
+          echo
+          echo "=== source pin ==="
+          SRCREV=$(bitbake -e enigma2 2>/dev/null | sed -n 's/^SRCREV="\(.*\)"/\1/p')
+          URI=$(bitbake -e enigma2 2>/dev/null | sed -n 's/^SRC_URI="\(.*\)"/\1/p')
+          echo "SRCREV  = $SRCREV"
+          echo "SRC_URI = $URI"
+          echo
+          echo "=== assertions ==="
+          if [ "$SRCREV" != "${{ inputs.enigma2_srcrev }}" ]; then
+            echo "::error::SRCREV pin did not take effect (got '$SRCREV')"
+            exit 1
+          fi
+          if [ "${{ inputs.skip_patch }}" != "true" ]; then
+            echo "$URI" | grep -q "ram-timeshift-prs.patch" || {
+              echo "::error::Patch is not in SRC_URI - build would be unpatched"; exit 1; }
+            echo "OK: patch is queued"
+          else
+            echo "OK: control run, no patch"
+          fi
+          echo "OK: SRCREV pinned"
+
+      - name: Build enigma2 package
+        env:
+          BD: ${{ steps.resolve.outputs.dir }}
+        run: |
+          set -e
+          source "$BD/env.source"
+          cd "$BD"
+          echo "=== bitbake enigma2 (package only, no image) ==="
+          time bitbake enigma2
+
+      - name: Collect ipk
+        if: always()
+        env:
+          BD: ${{ steps.resolve.outputs.dir }}
+        run: |
+          mkdir -p out
+          if [ -n "${BD}" ] && [ -d "$BD/tmp/deploy" ]; then
+            echo "=== candidate packages ==="
+            find "$BD/tmp/deploy" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) \
+              -printf '%10s  %p\n' 2>/dev/null | sort -k2 || true
+            find "$BD/tmp/deploy" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) \
+              -exec cp -v {} out/ \; 2>/dev/null || true
+          else
+            echo "::warning::no deploy directory - build did not reach packaging"
+          fi
+          echo "--- collected ---"
+          ls -la out/ || true
+
+      - name: Build report
+        if: always()
+        env:
+          BD: ${{ steps.resolve.outputs.dir }}
+        run: |
+          {
+            echo "# enigma2 package build"
+            echo
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| machinebuild | \`${{ inputs.machinebuild }}\` |"
+            echo "| distro | \`${{ inputs.distro }}\` |"
+            echo "| enigma2 SRCREV | \`${{ inputs.enigma2_srcrev }}\` |"
+            echo "| build-enviroment | \`${BUILD_ENV_SHA}\` |"
+            echo "| patch applied | $([ "${{ inputs.skip_patch }}" = "true" ] && echo 'NO (control)' || echo 'YES') |"
+            echo "| build dir | \`${BD}\` |"
+            echo "| run | ${{ github.run_id }} |"
+            echo
+            echo "## artifacts"
+            echo '```'
+            ls -la out/ 2>/dev/null || echo "none"
+            echo '```'
+            echo
+            echo "## disk at end"
+            echo '```'
+            df -h / | tail -2
+            echo '```'
+          } > report.md
+          cat report.md
+
+      - name: Upload ipk
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enigma2-ipk-${{ inputs.machinebuild }}-${{ github.run_id }}
+          path: |
+            out/*
+            report.md
+          if-no-files-found: warn
+          retention-days: 14
