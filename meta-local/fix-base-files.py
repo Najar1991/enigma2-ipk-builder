@@ -31,10 +31,9 @@ found = False
 for i, line in enumerate(lines):
     if "export BOOTFS_BLOCK" in line and ("perl" in line or "sed" in line):
         print("BEFORE:", line.rstrip())
-        lines[i] = (
-            "        # /boot fstab injection disabled for ipk-only build: "
-            "the pinned perl/sed one-liner is unparseable under bitbake.\n"
-        )
+        # A bare comment breaks the surrounding shell if-block parser in
+        # bitbake's pysh. Use a valid no-op shell command instead.
+        lines[i] = "        : # /boot fstab injection disabled for ipk-only build\n"
         print("AFTER :", lines[i].rstrip())
         found = True
         break
