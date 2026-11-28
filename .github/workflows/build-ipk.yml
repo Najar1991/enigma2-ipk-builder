@@ -60,6 +60,9 @@ jobs:
           echo "---"
           nproc
 
+      - name: Checkout this repository (bbappend + patch)
+        uses: actions/checkout@v4
+
       - name: Install host packages
         run: |
           sudo apt-get -q update
