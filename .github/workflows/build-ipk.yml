@@ -72,8 +72,23 @@ jobs:
             iputils-ping python3-git python3-jinja2 libsdl1.2-dev \
             xterm python3-subunit mesa-common-dev zstd liblz4-tool file locales \
             libncurses5-dev libncursesw5-dev rsync bc lz4 fakeroot \
-            python3-websockets python3-newt
+            python3-websockets python3-newt \
+            subversion sshpass zip unzip whoami cmake \
+            default-jre-headless pzstd rpcsvc-proto
           sudo locale-gen en_US.UTF-8
+
+      # oe-alliance-core requires a plain "python" on PATH (HOSTTOOLS). Ubuntu
+      # 24.04 ships python3 only, so provide the alias bitbake expects.
+      - name: Provide python -> python3 shim
+        run: |
+          sudo ln -sf "$(command -v python3)" /usr/local/bin/python
+          python --version
+          echo "--- HOSTTOOLS sanity ---"
+          for t in base64 cmake curl java python python3 sshpass svn unzip whoami zip \
+                   pzstd unzstd chrpath rpcgen; do
+            printf "  %-10s " "$t"
+            command -v "$t" >/dev/null 2>&1 && echo "OK" || echo "MISSING"
+          done
 
       - name: Checkout build-enviroment (pinned)
         run: |
