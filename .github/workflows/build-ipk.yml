@@ -129,6 +129,7 @@ jobs:
           # <recipe>/files/ for file:// entries, and this guarantees the
           # tarball is found even for nativesdk-zlib / nativesdk variants
           # that may not inherit our bbappend's FILESEXTRAPATHS.
+          mkdir -p build-enviroment/openembedded-core/meta/recipes-core/zlib/files
           cp -v meta-local/recipes-core/zlib/files/zlib-1.3.2.tar.gz \
                 build-enviroment/openembedded-core/meta/recipes-core/zlib/files/
           # Defensive: a stale 404 page may be cached under the tarball name.
