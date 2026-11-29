@@ -125,6 +125,12 @@ jobs:
                 build-enviroment/meta-local/recipes-core/zlib/
           cp -v meta-local/recipes-core/zlib/files/zlib-1.3.2.tar.gz \
                 build-enviroment/meta-local/recipes-core/zlib/files/
+          # Also place it in oe-core's own recipe dir: bitbake always searches
+          # <recipe>/files/ for file:// entries, and this guarantees the
+          # tarball is found even for nativesdk-zlib / nativesdk variants
+          # that may not inherit our bbappend's FILESEXTRAPATHS.
+          cp -v meta-local/recipes-core/zlib/files/zlib-1.3.2.tar.gz \
+                build-enviroment/openembedded-core/meta/recipes-core/zlib/files/
           # Defensive: a stale 404 page may be cached under the tarball name.
           rm -f build-enviroment/sources/zlib-1.3.2.tar.gz*
           echo "--- layer contents ---"
