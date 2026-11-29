@@ -158,6 +158,15 @@ jobs:
           DISTRO_TYPE=release \
           make init
 
+          # Force sstate into the build dir so it survives between runs.
+          # By default this image build env puts sstate in a shared
+          # /home/oe/build/sstate_cache outside the workspace, which is
+          # lost when the runner is recycled.
+          BD="$(pwd)/$(find builds -name env.source -printf '%h\n' | head -1)"
+          echo "SSTATE_DIR = \"$BD/sstate-cache\"" >> "$BD/conf/local.conf"
+          echo "--- appended SSTATE_DIR ---"
+          tail -3 "$BD/conf/local.conf"
+
       # BUILD_DIR is keyed on the resolved MACHINE (multibox), not on
       # MACHINEBUILD (novaler4k). Never assume or reconstruct the path -
       # locate the env.source file that make actually generated.
@@ -223,7 +232,7 @@ jobs:
           echo "parsed OK, $(wc -l < /tmp/bb-e.txt) lines"
           echo
           echo "=== resolved identity ==="
-          grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH)=" /tmp/bb-e.txt | sort || true
+          grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH|SSTATE_DIR)=" /tmp/bb-e.txt | sort || true
           echo
           echo "=== source pin ==="
           SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
