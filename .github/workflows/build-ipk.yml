@@ -120,6 +120,11 @@ jobs:
                 build-enviroment/meta-local/recipes-local/enigma2/
           cp -v meta-local/recipes-local/enigma2/files/ram-timeshift-prs.patch \
                 build-enviroment/meta-local/recipes-local/enigma2/files/
+          # Pin libdreamdvd to the exact revision shipped with OpenBh 6.0.005,
+          # so enigma2's auto-generated runtime dependency matches the device.
+          mkdir -p build-enviroment/meta-local/recipes-multimedia/libdreamdvd
+          cp -v meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_git.bbappend \
+                build-enviroment/meta-local/recipes-multimedia/libdreamdvd/
           mkdir -p build-enviroment/meta-local/recipes-core/zlib/files
           cp -v meta-local/recipes-core/zlib/zlib_%.bbappend \
                 build-enviroment/meta-local/recipes-core/zlib/

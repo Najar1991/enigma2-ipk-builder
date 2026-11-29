@@ -24,6 +24,7 @@ binary links against the same libraries the box already runs.
 | build-enviroment | `b624360e5217787b8ef089575182f6a1fdd2d4e5` (2026-10-24) |
 | enigma2 source | `e7c063e19f765cff314380ea7fb3fbbf7043d4e8` (openbh 6.0.005) |
 | MACHINEBUILD | `novaler4k` → MACHINE `multibox` |
+| libdreamdvd | `6a2043e2ae8ad26e431a4fa3fbbbf9000b3f990f` (git228, matches device) |
 
 ## Running it
 
@@ -35,6 +36,11 @@ useful to prove the toolchain works before attributing any failure to the patch.
 ## Output
 
 `enigma2-ipk-novaler4k-<run_id>` artifact containing `enigma2_*.ipk`.
+
+The `libdreamdvd` pin is important: the stock recipe uses `${AUTOREV}` and
+would generate a dependency on git233, while OpenBh 6.0.005 / the device feed
+only has git228. The pin makes the built `.ipk` dependency match what the box
+already has, so no manual repacking of the control file is needed.
 
 Install on the box with `opkg install --force-reinstall <file>.ipk`.
 **Keep the working firmware zip on hand first** — a bad `enigma2` binary means a
