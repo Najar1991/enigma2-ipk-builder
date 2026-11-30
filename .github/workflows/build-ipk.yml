@@ -250,6 +250,8 @@ jobs:
           echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
           echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
+          # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
+          echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
           BD="$BD" python3 - <<'PY'
           import os, pathlib, re
@@ -293,6 +295,9 @@ jobs:
           source "$BD/env.source"
           cd "$BD"
           bitbake-layers show-layers | tail -n +1 | sed -n '1,120p'
+          # Parse the metadata set first; auto-mask recipes that cannot parse under wrynose
+          # (they live in scarthgap-era BSP layers and are unrelated to enigma2).
+          bash "$GITHUB_WORKSPACE/builder/scripts/parse-automask.sh" "$PWD/.." || exit 1
           bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err || { tail -n 120 /tmp/bb-e.err; exit 1; }
           grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
           SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2)
