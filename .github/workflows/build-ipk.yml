@@ -156,25 +156,23 @@ jobs:
                   lp.write_text(st)
                   print(lp, 'compat ->', ' '.join(compat))
 
-          # Wrynose/modern OE renames/removed vars across OpenPLi/BSP layers.
-          for f in pathlib.Path('.').glob('meta-*/conf/**/*.conf'):
-              st = f.read_text(errors='ignore')
-              orig = st
-              st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
-              st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
-              st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
-              if st != orig:
-                  f.write_text(st)
-                  print(f, 'patched for wrynose var names')
-          for f in pathlib.Path('.').glob('meta-*/conf/**/*.inc'):
-              st = f.read_text(errors='ignore')
-              orig = st
-              st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
-              st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
-              st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
-              if st != orig:
-                  f.write_text(st)
-                  print(f, 'patched for wrynose var names')
+          # Wrynose/modern OE renames/removed vars and parse-compat across OpenPLi/BSP layers.
+          for pat in ['meta-*/conf/**/*.conf', 'meta-*/conf/**/*.inc', 'meta-*/recipes-*/**/*.bb', 'meta-*/recipes-*/**/*.bbappend', 'meta-*/recipes-*/**/*.inc']:
+              for f in pathlib.Path('.').glob(pat):
+                  try:
+                      st = f.read_text(errors='ignore')
+                  except Exception:
+                      continue
+                  orig = st
+                  st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
+                  st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
+                  st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
+                  # Wrynose: S=${WORKDIR} unsupported; UNPACKDIR defaults to WORKDIR for non-local SRC_URI.
+                  st = re.sub(r'^S\s*=\s*"\$\{WORKDIR\}"\s*$', 'S = "${UNPACKDIR}"', st, flags=re.M)
+                  st = re.sub(r"^S\s*=\s*'\$\{WORKDIR\}'\s*$", "S = '${UNPACKDIR}'", st, flags=re.M)
+                  if st != orig:
+                      f.write_text(st)
+                      print(f, 'patched for wrynose compat')
           PY
 
       - name: Inject local patch + bbappends
