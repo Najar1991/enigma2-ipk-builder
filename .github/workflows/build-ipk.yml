@@ -212,6 +212,7 @@ jobs:
           echo "BD=$BD" >> "$GITHUB_ENV"
           echo "Build dir: $BD"
           # Keep sstate in workspace for cache action
+          echo "MACHINE ?= \"${{ inputs.machine }}\"" >> "$BD/conf/local.conf"
           echo "SSTATE_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache\"" >> "$BD/conf/local.conf"
           echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
           echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
