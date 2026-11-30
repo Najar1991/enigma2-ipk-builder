@@ -109,20 +109,20 @@ jobs:
           set -e
           cd openpli-oe-core
           # OE-core wrynose (Python 3.14.10 / glibc 2.43) - matches target OpenPLi Wrynose image ABI.
-          git -C openembedded-core fetch --depth 1 origin "${OECORE_REF}"
+          git -C openembedded-core fetch --depth 1 --update-shallow origin "${OECORE_REF}"
           git -C openembedded-core checkout -B "${OECORE_REF}" FETCH_HEAD
           echo "openembedded-core: $(git -C openembedded-core rev-parse --short HEAD) $(git -C openembedded-core log -1 --format=%s)"
 
-          git -C meta-openembedded fetch --depth 1 origin "${META_OE_REF}"
+          git -C meta-openembedded fetch --depth 1 --update-shallow origin "${META_OE_REF}"
           git -C meta-openembedded checkout -B "${META_OE_REF}" FETCH_HEAD
           echo "meta-openembedded: $(git -C meta-openembedded rev-parse --short HEAD) $(git -C meta-openembedded log -1 --format=%s)"
 
-          git -C bitbake fetch --depth 1 origin "${BITBAKE_REF}" || git -C bitbake fetch --depth 1 origin master
+          git -C bitbake fetch --depth 1 --update-shallow origin "${BITBAKE_REF}" || git -C bitbake fetch --depth 1 --update-shallow origin master
           git -C bitbake checkout -B "${BITBAKE_REF}" FETCH_HEAD
           echo "bitbake: $(git -C bitbake rev-parse --short HEAD) $(git -C bitbake log -1 --format=%s)"
 
           # meta-qt5 wrynose branch exists.
-          git -C meta-qt5 fetch --depth 1 origin wrynose || true
+          git -C meta-qt5 fetch --depth 1 --update-shallow origin wrynose || true
           git -C meta-qt5 checkout -B wrynose FETCH_HEAD || echo "meta-qt5 wrynose checkout skipped"
 
       - name: Patch OpenPLi meta layer compatibility for wrynose base
