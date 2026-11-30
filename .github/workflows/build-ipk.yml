@@ -224,10 +224,9 @@ jobs:
           echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
           # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
-          python3 - <<'PY'
-          import pathlib
-          import os
-          bbl = pathlib.Path(os.environ["BD"])/"conf"/"bblayers.conf"
+          BD="$BD" python3 - <<'PY'
+          import os, pathlib
+          bbl = pathlib.Path(os.environ["BD"]) / "conf" / "bblayers.conf"
           st = bbl.read_text()
           keep = ('meta-local', 'meta-openembedded/meta-oe', 'meta-openembedded/meta-filesystems',
                   'meta-openembedded/meta-multimedia', 'meta-openembedded/meta-networking',
@@ -236,12 +235,12 @@ jobs:
                   'meta-qt5', 'meta-lts-mixins', 'meta-clang', 'meta-maxytec')
           out=[]
           for line in st.splitlines():
-              s=line.strip()
-              if s.startswith('${TOPDIR}/../') or '/meta-' in s or '/openembedded-core/meta' in s:
-                  if any(k in s for k in keep):
+              sl=line.strip()
+              if sl.startswith('${TOPDIR}/../') or '/meta-' in sl or '/openembedded-core/meta' in sl:
+                  if any(k in sl for k in keep):
                       out.append(line)
                   else:
-                      print('dropping', s)
+                      print('dropping', sl)
               else:
                   out.append(line)
           bbl.write_text('\n'.join(out)+'\n')
