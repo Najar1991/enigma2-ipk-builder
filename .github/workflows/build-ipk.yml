@@ -170,30 +170,32 @@ jobs:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
           # Wrynose packagegroup sanity: init manager must be present in DISTRO_FEATURES.
-          for dname in ['meta-openpli/conf/distro/openpli-common.conf', 'meta-openpli/conf/distro/openpli.conf']:
-              dp = pathlib.Path(dname)
-              if not dp.exists():
-                  continue
+          for dp in pathlib.Path('meta-openpli/conf/distro').glob('*.conf'):
               ds = dp.read_text(errors='ignore')
               orig = ds
-              initm = None
-              m = re.search(r'VIRTUAL-RUNTIME_init_manager\s*=\s*"([^"]+)"', ds)
-              if m:
-                  initm = m.group(1).strip()
-              if not initm:
-                  # look in sibling distro confs
-                  for sib in pathlib.Path('meta-openpli/conf/distro').glob('*.conf'):
-                      ss = sib.read_text(errors='ignore')
-                      mm = re.search(r'VIRTUAL-RUNTIME_init_manager\s*=\s*"([^"]+)"', ss)
-                      if mm:
-                          initm = mm.group(1).strip(); break
-              if initm in ('sysvinit', 'systemd'):
-                  dm = re.search(r'(DISTRO_FEATURES\s*\??=\s*")([^"]*)(")', ds)
-                  if dm and initm not in dm.group(2).split():
-                      ds = ds[:dm.start(2)] + initm + ' ' + dm.group(2) + ds[dm.end(2):]
-                      print(dp, f'added {initm} to DISTRO_FEATURES')
-              if ds != orig:
-                  dp.write_text(ds)
+              has_sysvinit_mgr = 'VIRTUAL-RUNTIME_init_manager = "sysvinit"' in ds or 'VIRTUAL-RUNTIME_init_manager="sysvinit"' in ds
+              has_systemd_mgr = 'VIRTUAL-RUNTIME_init_manager = "systemd"' in ds or 'VIRTUAL-RUNTIME_init_manager="systemd"' in ds
+              initm = 'sysvinit' if has_sysvinit_mgr else ('systemd' if has_systemd_mgr else None)
+              if initm:
+                  # add to any DISTRO_FEATURES assignment in this file or common conf
+                  for target in [dp, pathlib.Path('meta-openpli/conf/distro/openpli-common.conf')]:
+                      if not target.exists():
+                          continue
+                      ts = target.read_text(errors='ignore')
+                      torig = ts
+                      ts = re.sub(r'(DISTRO_FEATURES\s*\??=\s*")((?!.*\b' + re.escape(initm) + r'\b)[^"]*)(")', r'\1' + initm + r' \2\3', ts)
+                      if ts != torig:
+                          target.write_text(ts)
+                          print(target, f'added {initm} to DISTRO_FEATURES')
+          # hard fallback
+          for target in [pathlib.Path('meta-openpli/conf/distro/openpli-common.conf'), pathlib.Path('meta-openpli/conf/distro/openpli.conf')]:
+              if not target.exists():
+                  continue
+              ts = target.read_text(errors='ignore')
+              if 'DISTRO_FEATURES' in ts and 'sysvinit' not in ts.split('DISTRO_FEATURES')[1].split('\n')[0] and 'VIRTUAL-RUNTIME_init_manager' in pathlib.Path('meta-openpli/conf/distro/openpli.conf').read_text(errors='ignore'):
+                  ts = re.sub(r'(DISTRO_FEATURES\s*\??=\s*")([^"]*)(")', r'\1sysvinit \2\3', ts, count=1)
+                  target.write_text(ts)
+                  print(target, 'fallback added sysvinit to DISTRO_FEATURES')
           PY
 
       - name: Inject local patch + bbappends
