@@ -79,7 +79,7 @@ jobs:
             libncurses5-dev libncursesw5-dev rsync bc lz4 fakeroot \
             python3-websockets python3-newt \
             subversion sshpass zip cmake coreutils \
-            default-jre-headless rpcsvc-proto
+            default-jre-headless rpcsvc-proto gettext
           sudo locale-gen en_US.UTF-8
 
       - name: Provide python -> python3 shim
@@ -155,6 +155,14 @@ jobs:
                               lambda mm: mm.group(1) + ' '.join(compat) + mm.group(3), st, count=1)
                   lp.write_text(st)
                   print(lp, 'compat ->', ' '.join(compat))
+
+          # Wrynose/modern OE renames/removed vars used by OpenPLi scarthgap distro conf.
+          dconf = pathlib.Path('meta-openpli/conf/distro/openpli-common.conf')
+          ds = dconf.read_text()
+          ds = ds.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
+          ds = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', ds, flags=re.M)
+          dconf.write_text(ds)
+          print(dconf, 'patched for wrynose var names')
           PY
 
       - name: Inject local patch + bbappends
