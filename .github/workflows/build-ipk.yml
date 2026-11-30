@@ -156,13 +156,25 @@ jobs:
                   lp.write_text(st)
                   print(lp, 'compat ->', ' '.join(compat))
 
-          # Wrynose/modern OE renames/removed vars used by OpenPLi scarthgap distro conf.
-          dconf = pathlib.Path('meta-openpli/conf/distro/openpli-common.conf')
-          ds = dconf.read_text()
-          ds = ds.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
-          ds = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', ds, flags=re.M)
-          dconf.write_text(ds)
-          print(dconf, 'patched for wrynose var names')
+          # Wrynose/modern OE renames/removed vars across OpenPLi/BSP layers.
+          for f in pathlib.Path('.').glob('meta-*/conf/**/*.conf'):
+              st = f.read_text(errors='ignore')
+              orig = st
+              st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
+              st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
+              st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
+              if st != orig:
+                  f.write_text(st)
+                  print(f, 'patched for wrynose var names')
+          for f in pathlib.Path('.').glob('meta-*/conf/**/*.inc'):
+              st = f.read_text(errors='ignore')
+              orig = st
+              st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
+              st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
+              st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
+              if st != orig:
+                  f.write_text(st)
+                  print(f, 'patched for wrynose var names')
           PY
 
       - name: Inject local patch + bbappends
