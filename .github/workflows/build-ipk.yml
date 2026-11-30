@@ -95,14 +95,10 @@ jobs:
           git checkout -B "${OPENPLI_CORE_REF}" "${OPENPLI_CORE_SHA}"
           echo "openpli-oe-core HEAD: $(git rev-parse HEAD)"
           git submodule sync --recursive
-          # Init only layers we need for multibox + common OE layers present in Makefile.
+          # Init only layers needed for multibox + enigma2 (avoid unrelated BSP parse failures).
           git submodule update --init --depth 1 -- \
             bitbake openembedded-core meta-openembedded meta-qt5 meta-clang meta-lts-mixins \
-            meta-openpli meta-local \
-            meta-dream meta-vuplus meta-xsarius meta-qviart meta-xp meta-xtrend meta-formuler \
-            meta-gfutures meta-xpeedc meta-zgemma meta-edision meta-miraclebox meta-spycat \
-            meta-gi meta-sab meta-gigablue meta-amiko meta-axas meta-maxytec meta-octagon \
-            meta-uclan meta-abcom
+            meta-openpli meta-local meta-maxytec
 
       - name: Override base layers to wrynose ABI
         run: |
@@ -139,7 +135,7 @@ jobs:
           p.write_text(s)
           print(p, 'patched')
 
-          # Be permissive for BSP/vendor layers that only declare scarthgap/kirkstone.
+          # Be permissive for remaining layers.
           for lp in pathlib.Path('.').glob('meta-*/conf/layer.conf'):
               st = lp.read_text()
               m = re.search(r'LAYERSERIES_COMPAT_[^\s=]+\s*=\s*"([^"]*)"', st)
@@ -227,6 +223,30 @@ jobs:
           echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
           echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
+          # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
+          python3 - <<'PY'
+          import pathlib
+          import os
+          bbl = pathlib.Path(os.environ["BD"])/"conf"/"bblayers.conf"
+          st = bbl.read_text()
+          keep = ('meta-local', 'meta-openembedded/meta-oe', 'meta-openembedded/meta-filesystems',
+                  'meta-openembedded/meta-multimedia', 'meta-openembedded/meta-networking',
+                  'meta-openembedded/meta-python', 'meta-openembedded/meta-webserver',
+                  'meta-openembedded/meta-initramfs', 'openembedded-core/meta', 'meta-openpli',
+                  'meta-qt5', 'meta-lts-mixins', 'meta-clang', 'meta-maxytec')
+          out=[]
+          for line in st.splitlines():
+              s=line.strip()
+              if s.startswith('${TOPDIR}/../') or '/meta-' in s or '/openembedded-core/meta' in s:
+                  if any(k in s for k in keep):
+                      out.append(line)
+                  else:
+                      print('dropping', s)
+              else:
+                  out.append(line)
+          bbl.write_text('\n'.join(out)+'\n')
+          PY
+          tail -n 60 "$BD/conf/bblayers.conf"
           tail -n 30 "$BD/conf/local.conf"
 
       - name: Restore sstate cache
