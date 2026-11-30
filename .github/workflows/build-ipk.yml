@@ -1,45 +1,46 @@
-name: Build enigma2 ipk (RAM timeshift + PRS)
+name: Build OpenPLi Wrynose enigma2 ipk (RAM timeshift + PRS)
 
-# Builds ONLY the enigma2 package for OpenBh 6.0 / novaler4k, on top of the
-# exact source revision that OpenBh 6.0.005 shipped with, plus the two PRs
-# that were merged on 2026-11-22 and then dropped from the branch history.
-#
-# Output: enigma2_*.ipk (arch = novaler4k) as a workflow artifact.
-# Nothing is flashed. Nothing is installed automatically.
+# Builds only enigma2 for OpenPLi Wrynose / multibox (Novaler 4K / Multibox Twin).
+# Base: oe-core/bitbake/meta-openembedded wrynose (Python 3.14.10 / glibc 2.43 ABI),
+# plus OpenPLi scarthgap meta-openpli and required BSP layers.
+# Output: enigma2_*.ipk artifact. Nothing is installed/flashed.
 
 on:
   workflow_dispatch:
     inputs:
-      machinebuild:
-        description: 'MACHINEBUILD to build for'
+      machine:
+        description: 'MACHINE'
         required: true
-        default: 'novaler4k'
+        default: 'multibox'
       distro:
         description: 'DISTRO'
         required: true
-        default: 'openbh'
+        default: 'openpli'
       enigma2_srcrev:
-        description: 'enigma2 commit to build (default = 6.0.005 release)'
+        description: 'enigma2 git rev to build'
         required: true
-        default: 'e7c063e19f765cff314380ea7fb3fbbf7043d4e8'
+        default: '91d32b5c2d4223e4b8f6410dac933bc04200c762'
+      libdreamdvd_srcrev:
+        description: 'libdreamdvd git rev (device/Wrynose compatible)'
+        required: true
+        default: '02a0e7cb0c37f98fbbaae087f7f5c010c5c7c9a3'
       skip_patch:
-        description: 'Build WITHOUT the timeshift patch (control run)'
+        description: 'Build WITHOUT RAM timeshift+PRS patch (control run)'
         required: true
         type: boolean
         default: false
 
 env:
-  # Pinned so the resulting binary links against the same library versions
-  # the box already has. b624360e is the build-enviroment commit from
-  # 2026-10-24, the same day OpenBh 6.0.005 was released.
-  BUILD_ENV_SHA: 'b624360e5217787b8ef089575182f6a1fdd2d4e5'
+  OECORE_REF: wrynose
+  BITBAKE_REF: '2.18'
+  META_OE_REF: wrynose
+  OPENPLI_CORE_REF: scarthgap
+  OPENPLI_CORE_SHA: 6532db69c535714ea51f569464d8db2e0c02a56d
 
 jobs:
   build:
-    # Ubuntu 24.04 blocks unprivileged user namespaces via AppArmor, which
-    # BitBake needs for fakeroot. 22.04 does not have that restriction.
     runs-on: ubuntu-22.04
-    timeout-minutes: 350
+    timeout-minutes: 360
 
     steps:
       - name: Free disk space
@@ -62,8 +63,10 @@ jobs:
           echo "---"
           nproc
 
-      - name: Checkout this repository (bbappend + patch)
+      - name: Checkout builder repo (patch + bbappends)
         uses: actions/checkout@v4
+        with:
+          path: builder
 
       - name: Install host packages
         run: |
@@ -75,274 +78,240 @@ jobs:
             xterm python3-subunit mesa-common-dev zstd liblz4-tool file locales \
             libncurses5-dev libncursesw5-dev rsync bc lz4 fakeroot \
             python3-websockets python3-newt \
-            subversion sshpass zip unzip cmake coreutils \
+            subversion sshpass zip cmake coreutils \
             default-jre-headless rpcsvc-proto
           sudo locale-gen en_US.UTF-8
 
-      # oe-alliance-core requires a plain "python" on PATH (HOSTTOOLS). Ubuntu
-      # 24.04 ships python3 only, so provide the alias bitbake expects.
       - name: Provide python -> python3 shim
         run: |
           sudo ln -sf "$(command -v python3)" /usr/local/bin/python
           python --version
-          echo "--- HOSTTOOLS sanity ---"
-          for t in base64 cmake curl java python python3 sshpass svn unzip whoami zip \
-                   pzstd unzstd chrpath rpcgen; do
-            printf "  %-10s " "$t"
-            command -v "$t" >/dev/null 2>&1 && echo "OK" || echo "MISSING"
-          done
 
-      - name: Checkout build-enviroment (pinned)
+      - name: Clone OpenPLi oe-core (scarthgap) for meta-openpli/BSP layers
         run: |
-          git clone --branch 6.0 https://github.com/oe-alliance/build-enviroment.git
-          cd build-enviroment
-          # -B keeps the branch NAME at 6.0 while pointing at the pinned commit.
-          # A detached HEAD would break `make update-versions`, which derives
-          # the distro-versions branch from `git rev-parse --abbrev-ref HEAD`.
-          git checkout -B 6.0 "${BUILD_ENV_SHA}"
-          echo "build-enviroment HEAD : $(git rev-parse HEAD)"
-          echo "  expected            : ${BUILD_ENV_SHA}"
-          echo "  branch              : $(git rev-parse --abbrev-ref HEAD)"
-          test "$(git rev-parse HEAD)" = "${BUILD_ENV_SHA}"
-
-      - name: Fetch submodules (pinned by the commit)
-        run: |
-          cd build-enviroment
+          set -e
+          git clone --branch "${OPENPLI_CORE_REF}" https://github.com/OpenPLi/openpli-oe-core.git openpli-oe-core
+          cd openpli-oe-core
+          git checkout -B "${OPENPLI_CORE_REF}" "${OPENPLI_CORE_SHA}"
+          echo "openpli-oe-core HEAD: $(git rev-parse HEAD)"
           git submodule sync --recursive
-          git submodule update --init --recursive
-          echo "--- pinned submodules ---"
-          git submodule status
+          # Init only layers we need for multibox + common OE layers present in Makefile.
+          git submodule update --init --depth 1 -- \
+            bitbake openembedded-core meta-openembedded meta-qt5 meta-clang meta-lts-mixins \
+            meta-openpli meta-local \
+            meta-dream meta-vuplus meta-xsarius meta-qviart meta-xp meta-xtrend meta-formuler \
+            meta-gfutures meta-xpeedc meta-zgemma meta-edision meta-miraclebox meta-spycat \
+            meta-gi meta-sab meta-gigablue meta-amiko meta-axas meta-maxytec meta-octagon \
+            meta-uclan meta-abcom
 
-      - name: Inject local layer (enigma2 patch + SRCREV pin)
+      - name: Override base layers to wrynose ABI
         run: |
-          mkdir -p build-enviroment/meta-local/recipes-local/enigma2/files
-          cp -v meta-local/recipes-local/enigma2/enigma2.bbappend \
-                build-enviroment/meta-local/recipes-local/enigma2/
-          cp -v meta-local/recipes-local/enigma2/files/ram-timeshift-prs.patch \
-                build-enviroment/meta-local/recipes-local/enigma2/files/
-          # Pin libdreamdvd to the exact revision shipped with OpenBh 6.0.005,
-          # so enigma2's auto-generated runtime dependency matches the device.
-          mkdir -p build-enviroment/meta-local/recipes-multimedia/libdreamdvd
-          cp -v meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_git.bbappend \
-                build-enviroment/meta-local/recipes-multimedia/libdreamdvd/
-          mkdir -p build-enviroment/meta-local/recipes-core/zlib/files
-          cp -v meta-local/recipes-core/zlib/zlib_%.bbappend \
-                build-enviroment/meta-local/recipes-core/zlib/
-          cp -v meta-local/recipes-core/zlib/files/zlib-1.3.2.tar.gz \
-                build-enviroment/meta-local/recipes-core/zlib/files/
-          # Also place it in oe-core's own recipe dir: bitbake always searches
-          # <recipe>/files/ for file:// entries, and this guarantees the
-          # tarball is found even for nativesdk-zlib / nativesdk variants
-          # that may not inherit our bbappend's FILESEXTRAPATHS.
-          mkdir -p build-enviroment/openembedded-core/meta/recipes-core/zlib/files
-          cp -v meta-local/recipes-core/zlib/files/zlib-1.3.2.tar.gz \
-                build-enviroment/openembedded-core/meta/recipes-core/zlib/files/
-          # Defensive: a stale 404 page may be cached under the tarball name.
-          rm -f build-enviroment/sources/zlib-1.3.2.tar.gz*
-          echo "--- layer contents ---"
-          find build-enviroment/meta-local/recipes-local -type f | sort
+          set -e
+          cd openpli-oe-core
+          # OE-core wrynose (Python 3.14.10 / glibc 2.43) - matches target OpenPLi Wrynose image ABI.
+          git -C openembedded-core fetch --depth 1 origin "${OECORE_REF}"
+          git -C openembedded-core checkout -B "${OECORE_REF}" FETCH_HEAD
+          echo "openembedded-core: $(git -C openembedded-core rev-parse --short HEAD) $(git -C openembedded-core log -1 --format=%s)"
 
-      # oe-alliance-core@fc4ea85 has a broken perl one-liner in the
-      # base-files bbappend (mountboot fstab injection). BitBake expands the
-      # literal \n into a real newline, so perl sees a 2-line script and dies
-      # with "Scalar found where operator expected ... qq(-p destination)".
-      # Replace it with the equivalent sed before any task runs.
-      - name: Fix base-files fstab injection (perl syntax error)
-        run: |
-          BB=build-enviroment/meta-oe-alliance/meta-oe/recipes-core/base-files/base-files_3.0.14.bbappend
-          test -f "$BB" || { echo "::error::$BB missing"; exit 1; }
-          python3 meta-local/fix-base-files.py "$BB"
+          git -C meta-openembedded fetch --depth 1 origin "${META_OE_REF}"
+          git -C meta-openembedded checkout -B "${META_OE_REF}" FETCH_HEAD
+          echo "meta-openembedded: $(git -C meta-openembedded rev-parse --short HEAD) $(git -C meta-openembedded log -1 --format=%s)"
 
-      - name: Apply SRCREV override
+          git -C bitbake fetch --depth 1 origin "${BITBAKE_REF}" || git -C bitbake fetch --depth 1 origin master
+          git -C bitbake checkout -B "${BITBAKE_REF}" FETCH_HEAD
+          echo "bitbake: $(git -C bitbake rev-parse --short HEAD) $(git -C bitbake log -1 --format=%s)"
+
+          # meta-qt5 wrynose branch exists.
+          git -C meta-qt5 fetch --depth 1 origin wrynose || true
+          git -C meta-qt5 checkout -B wrynose FETCH_HEAD || echo "meta-qt5 wrynose checkout skipped"
+
+      - name: Patch OpenPLi meta layer compatibility for wrynose base
         run: |
-          BB=build-enviroment/meta-local/recipes-local/enigma2/enigma2.bbappend
+          set -e
+          cd openpli-oe-core
+          python3 - <<'PY'
+          import pathlib, re
+          # meta-openpli must accept wrynose base
+          p = pathlib.Path('meta-openpli/conf/layer.conf')
+          s = p.read_text()
+          s = re.sub(r'LAYERSERIES_COMPAT_openpli-layer\s*=\s*"[^"]+"',
+                     'LAYERSERIES_COMPAT_openpli-layer = "wrynose scarthgap"', s)
+          p.write_text(s)
+          print(p, 'patched')
+
+          # Be permissive for BSP/vendor layers that only declare scarthgap/kirkstone.
+          for lp in pathlib.Path('.').glob('meta-*/conf/layer.conf'):
+              st = lp.read_text()
+              m = re.search(r'LAYERSERIES_COMPAT_[^\s=]+\s*=\s*"([^"]*)"', st)
+              if not m:
+                  continue
+              compat = m.group(1).split()
+              changed = False
+              for want in ['wrynose', 'scarthgap']:
+                  if want not in compat:
+                      compat.append(want); changed = True
+              if changed:
+                  st = re.sub(r'(LAYERSERIES_COMPAT_[^\s=]+\s*=\s*")([^"]*)(")',
+                              lambda mm: mm.group(1) + ' '.join(compat) + mm.group(3), st, count=1)
+                  lp.write_text(st)
+                  print(lp, 'compat ->', ' '.join(compat))
+          PY
+
+      - name: Inject local patch + bbappends
+        run: |
+          set -e
+          rm -rf openpli-oe-core/meta-local/recipes-local/enigma2
+          mkdir -p openpli-oe-core/meta-local/conf
+          mkdir -p openpli-oe-core/meta-local/recipes-openpli/enigma2/files
+          mkdir -p openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd
+          cp builder/meta-local/conf/layer.conf openpli-oe-core/meta-local/conf/layer.conf
+          cp builder/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
+          cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
+          cp builder/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
+             openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
+          # Keep optional local zlib/base-files helpers if present
+          if [ -d builder/meta-local/recipes-core ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-core
+            cp -a builder/meta-local/recipes-core/. openpli-oe-core/meta-local/recipes-core/
+          fi
+          if [ -f builder/meta-local/fix-base-files.py ]; then
+            cp builder/meta-local/fix-base-files.py openpli-oe-core/meta-local/fix-base-files.py
+          fi
+          find openpli-oe-core/meta-local -maxdepth 5 -type f | sort
+
+      - name: Apply requested SRCREVs / control-run toggle
+        run: |
+          set -e
+          BB=openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
+          DD=openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
+          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
+          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.libdreamdvd_srcrev }}\"|" "$DD"
           if [ "${{ inputs.skip_patch }}" = "true" ]; then
-            echo "Control run: dropping the patch, keeping the SRCREV pin"
             sed -i '/ram-timeshift-prs.patch/d' "$BB"
           fi
-          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
-          echo "--- final bbappend ---"
-          cat "$BB"
+          echo '--- enigma2.bbappend ---'; cat "$BB"
+          echo '--- libdreamdvd bbappend ---'; cat "$DD"
 
       - name: Initialise build environment
         run: |
-          cd build-enviroment
-          MACHINE="${{ inputs.machinebuild }}" \
-          DISTRO="${{ inputs.distro }}" \
-          DISTRO_TYPE=release \
-          make init
-
-          # Force sstate into the build dir so it survives between runs.
-          # By default this image build env puts sstate in a shared
-          # /home/oe/build/sstate_cache outside the workspace, which is
-          # lost when the runner is recycled.
-          BD="$(pwd)/$(find builds -name env.source -printf '%h\n' | head -1)"
-          echo "SSTATE_DIR = \"$BD/sstate-cache\"" >> "$BD/conf/local.conf"
-          echo "--- appended SSTATE_DIR ---"
-          tail -3 "$BD/conf/local.conf"
-
-      # BUILD_DIR is keyed on the resolved MACHINE (multibox), not on
-      # MACHINEBUILD (novaler4k). Never assume or reconstruct the path -
-      # locate the env.source file that make actually generated.
-      - name: Resolve build directory
-        id: resolve
-        run: |
           set -e
-          cd build-enviroment
-          mapfile -t FOUND < <(find builds -name env.source -printf '%h\n' 2>/dev/null)
-          echo "--- env.source candidates ---"
-          printf '%s\n' "${FOUND[@]:-none}"
-          if [ "${#FOUND[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one env.source, found ${#FOUND[@]}"
-            exit 1
-          fi
-          BD="$(pwd)/${FOUND[0]}"
-          echo "build dir = $BD"
-          test -f "$BD/conf/local.conf" || { echo "::error::local.conf missing"; exit 1; }
-          echo "dir=$BD" >> "$GITHUB_OUTPUT"
+          cd openpli-oe-core
+          MACHINE=${{ inputs.machine }} DISTRO=${{ inputs.distro }} make init
+          BD="$(find build* -name env.source -printf '%h\n' | head -1)"
+          test -n "$BD" || { echo "::error::env.source not found after make init"; find . -maxdepth 4 -name env.source; exit 1; }
+          echo "BD=$BD" >> "$GITHUB_ENV"
+          echo "Build dir: $BD"
+          # Keep sstate in workspace for cache action
+          echo "SSTATE_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache\"" >> "$BD/conf/local.conf"
+          echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
+          echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
+          echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
+          tail -n 30 "$BD/conf/local.conf"
 
-      # Keep the expensive toolchain/native tasks between runs. Without this
-      # every retry rebuilds gcc-cross-arm (20m), cmake-native (18m), glibc
-      # etc from scratch (~2.5h). With a warm cache only enigma2 itself is
-      # rebuilt (a few minutes). The cache key includes the pinned build
-      # enviroment + machine + distro, so a change in any of them forces a
-      # clean rebuild instead of reusing incompatible objects.
-      - name: Restore bitbake sstate cache
+      - name: Restore sstate cache
         id: sstate
         uses: actions/cache/restore@v4
         with:
           path: |
-            ${{ steps.resolve.outputs.dir }}/sstate-cache
-          key: sstate-${{ env.BUILD_ENV_SHA }}-${{ inputs.machinebuild }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}
+            openpli-oe-core/sstate-cache
+            openpli-oe-core/downloads
+          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-${{ github.sha }}
           restore-keys: |
-            sstate-${{ env.BUILD_ENV_SHA }}-${{ inputs.machinebuild }}-${{ inputs.distro }}-
-            sstate-${{ env.BUILD_ENV_SHA }}-
+            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-
+            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-
 
-      - name: Report sstate cache status
-        run: |
-          echo "cache hit: ${{ steps.sstate.outputs.cache-hit }}"
-          du -sh "${{ steps.resolve.outputs.dir }}/sstate-cache" 2>/dev/null || echo "  (empty - first build)"
-
-      - name: Verify machine + recipe resolved correctly
-        env:
-          BD: ${{ steps.resolve.outputs.dir }}
+      - name: Verify recipe/patch
         run: |
           set -e
+          cd openpli-oe-core
           source "$BD/env.source"
           cd "$BD"
-          echo "=== bitbake version / path ==="
-          command -v bitbake || { echo "::error::bitbake not on PATH"; exit 1; }
-          bitbake --version 2>&1 | head -2 || true
-          echo
-          echo "=== bitbake -e enigma2 (capture stderr) ==="
-          if ! bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err; then
-            echo "::error::bitbake -e enigma2 failed"
-            echo "--- stderr (last 80 lines) ---"
-            tail -80 /tmp/bb-e.err || true
-            echo "--- stdout (last 40 lines) ---"
-            tail -40 /tmp/bb-e.txt || true
-            exit 1
-          fi
-          echo "parsed OK, $(wc -l < /tmp/bb-e.txt) lines"
-          echo
-          echo "=== resolved identity ==="
-          grep -E "^(MACHINE|MACHINEBUILD|DISTRO|PACKAGE_ARCH|SSTATE_DIR)=" /tmp/bb-e.txt | sort || true
-          echo
-          echo "=== source pin ==="
-          SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
-          URI=$(grep -m1 '^SRC_URI=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
-          echo "SRCREV  = $SRCREV"
-          echo "SRC_URI = $URI"
-          echo
-          echo "=== assertions ==="
-          if [ "$SRCREV" != "${{ inputs.enigma2_srcrev }}" ]; then
-            echo "::error::SRCREV pin did not take effect (got '$SRCREV')"
-            exit 1
-          fi
+          bitbake-layers show-layers | tail -n +1 | sed -n '1,120p'
+          bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err || { tail -n 120 /tmp/bb-e.err; exit 1; }
+          grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
+          SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2)
+          URI=$(grep -m1 '^SRC_URI=' /tmp/bb-e.txt | cut -d'"' -f2)
+          echo "SRCREV=$SRCREV"
+          echo "SRC_URI=$URI"
+          test "$SRCREV" = "${{ inputs.enigma2_srcrev }}" || { echo "::error::SRCREV mismatch"; exit 1; }
           if [ "${{ inputs.skip_patch }}" != "true" ]; then
-            echo "$URI" | grep -q "ram-timeshift-prs.patch" || {
-              echo "::error::Patch is not in SRC_URI - build would be unpatched"; exit 1; }
-            echo "OK: patch is queued"
-          else
-            echo "OK: control run, no patch"
+            echo "$URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::patch missing from SRC_URI"; exit 1; }
           fi
-          echo "OK: SRCREV pinned"
+          bitbake -e libdreamdvd > /tmp/bb-ddvd.txt 2>/tmp/bb-ddvd.err || { tail -n 80 /tmp/bb-ddvd.err; exit 1; }
+          DDREV=$(grep -m1 '^SRCREV=' /tmp/bb-ddvd.txt | cut -d'"' -f2)
+          echo "libdreamdvd SRCREV=$DDREV"
+          test "$DDREV" = "${{ inputs.libdreamdvd_srcrev }}" || { echo "::error::libdreamdvd SRCREV mismatch"; exit 1; }
 
       - name: Build enigma2 package
-        env:
-          BD: ${{ steps.resolve.outputs.dir }}
         run: |
           set -e
+          cd openpli-oe-core
           source "$BD/env.source"
           cd "$BD"
-          echo "=== sstate summary before build ==="
-          du -sh "$BD/sstate-cache" 2>/dev/null || echo "  (no sstate yet - cold build)"
-          echo "=== bitbake enigma2 (package only, no image) ==="
+          du -sh sstate-cache 2>/dev/null || true
           time bitbake enigma2
 
       - name: Collect ipk
         if: always()
-        env:
-          BD: ${{ steps.resolve.outputs.dir }}
         run: |
+          set -e
           mkdir -p out
-          if [ -n "${BD}" ] && [ -d "$BD/tmp/deploy" ]; then
-            echo "=== candidate packages ==="
-            find "$BD/tmp/deploy" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) \
-              -printf '%10s  %p\n' 2>/dev/null | sort -k2 || true
-            find "$BD/tmp/deploy" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) \
-              -exec cp -v {} out/ \; 2>/dev/null || true
+          DEPLOY="openpli-oe-core/${BD}/tmp/deploy"
+          if [ -n "${BD:-}" ] && [ -d "$DEPLOY" ]; then
+            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) -printf '%10s  %p\n' | sort -k2 || true
+            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) -exec cp -v {} out/ \; || true
           else
-            echo "::warning::no deploy directory - build did not reach packaging"
+            echo "::warning::deploy dir not found: $DEPLOY"
           fi
-          echo "--- collected ---"
+          for f in out/*.ipk out/*.deb; do [ -f "$f" ] || continue; sha256sum "$f"; done || true
           ls -la out/ || true
 
-      # Save even when the build failed: toolchain/native tasks completed
-      # before enigma2's compile error are still valid and reusable.
-      - name: Save bitbake sstate cache
+      - name: Save sstate cache
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
-            ${{ steps.resolve.outputs.dir }}/sstate-cache
+            openpli-oe-core/sstate-cache
+            openpli-oe-core/downloads
           key: ${{ steps.sstate.outputs.cache-primary-key }}
 
       - name: Build report
         if: always()
-        env:
-          BD: ${{ steps.resolve.outputs.dir }}
         run: |
           {
-            echo "# enigma2 package build"
+            echo "# OpenPLi Wrynose enigma2 build"
             echo
             echo "| field | value |"
             echo "|---|---|"
-            echo "| machinebuild | \`${{ inputs.machinebuild }}\` |"
+            echo "| machine | \`${{ inputs.machine }}\` |"
             echo "| distro | \`${{ inputs.distro }}\` |"
             echo "| enigma2 SRCREV | \`${{ inputs.enigma2_srcrev }}\` |"
-            echo "| build-enviroment | \`${BUILD_ENV_SHA}\` |"
-            echo "| patch applied | $([ "${{ inputs.skip_patch }}" = "true" ] && echo 'NO (control)' || echo 'YES') |"
-            echo "| build dir | \`${BD}\` |"
-            echo "| run | ${{ github.run_id }} |"
+            echo "| libdreamdvd SRCREV | \`${{ inputs.libdreamdvd_srcrev }}\` |"
+            echo "| patch applied | $([ "${{ inputs.skip_patch }}" = "true" ] && echo NO || echo YES) |"
+            echo "| openpli-oe-core | \`${OPENPLI_CORE_REF}@${OPENPLI_CORE_SHA}\` |"
+            echo "| oe-core ref | \`${OECORE_REF}\` |"
+            echo "| meta-openembedded ref | \`${META_OE_REF}\` |"
+            echo "| bitbake ref | \`${BITBAKE_REF}\` |"
             echo
             echo "## artifacts"
             echo '```'
-            ls -la out/ 2>/dev/null || echo "none"
+            ls -la out/ 2>/dev/null || echo none
             echo '```'
             echo
-            echo "## disk at end"
+            echo "## disk"
             echo '```'
             df -h / | tail -2
             echo '```'
           } > report.md
           cat report.md
 
-      - name: Upload ipk
+      - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: enigma2-ipk-${{ inputs.machinebuild }}-${{ github.run_id }}
+          name: openpli-wrynose-enigma2-${{ inputs.machine }}-${{ github.run_id }}
           path: |
             out/*
             report.md

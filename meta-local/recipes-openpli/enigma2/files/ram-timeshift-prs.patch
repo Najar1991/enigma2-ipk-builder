@@ -1,37 +1,34 @@
 diff --git a/data/setup.xml b/data/setup.xml
-index f8a3a8b..3b1a4f5 100644
+index 12642d4..3c561ac 100644
 --- a/data/setup.xml
 +++ b/data/setup.xml
-@@ -407,6 +407,8 @@
- 			<item level="2" text="Stop timeshift while recording?" description="Stops timeshift being used if a recording is in progress. (Advisable for USB sticks)">config.timeshift.stopwhilerecording</item>
- 			<item level="2" text="Use timeshift seekbar while timeshifting?" description="If set to 'yes', allows you to use the seekbar to jump to a point within the event.">config.timeshift.showinfobar</item>
- 			<item level="2" text="Skip jumping to live TV while timeshifting with plugins" description="If set to 'yes', allows you to use timeshift with alternative audio plugins.">config.usage.timeshift_skipreturntolive</item>
-+			<item level="1" text="Stream recovery" description="After a stream error, playback is paused and the buffer is refilled before playback continues, so the damaged part is skipped instead of being shown as glitches.">config.timeshift.recoveryBufferDelay</item>
-+			<item level="1" text="RAM timeshift buffer" description="Keep the timeshift buffer in memory instead of on a storage device. Useful on boxes without a fast storage device, or to avoid wearing out an SD card. Seeking is not available in RAM mode, but pausing and stream recovery are.">config.timeshift.ramBufferDelay</item>
- 		</if>
- 	</setup>
- 	<setup key="epgchannel" title="Channel EPG">
+@@ -87,6 +87,8 @@
+ 		<item level="1" text="Automatically start timeshift after" description="When enabled, timeshift starts automatically in background after specified time.">config.usage.timeshift_start_delay</item>
+ 		<item level="1" text="Show warning when timeshift is stopped" description="When enabled, a warning will be displayed and the user will get an option to stop or to continue the timeshift.">config.usage.check_timeshift</item>
+ 		<item level="2" text="Skip jumping to live TV while timeshifting with plugins" description="If set to 'yes', allows you to use timeshift with alternative audio plugins.">config.usage.timeshift_skipreturntolive</item>
++		<item level="1" text="Stream recovery" description="After a stream error, playback is paused and the buffer is refilled before playback continues, so the damaged part is skipped instead of being shown as glitches.">config.timeshift.recoveryBufferDelay</item>
++		<item level="1" text="RAM timeshift buffer" description="Keep the timeshift buffer in memory instead of on a storage device. Useful on boxes without a fast storage device, or to avoid wearing out the SD card. Disabled keeps the classic disk buffer.">config.timeshift.ramBufferDelay</item>
+ 		<item level="1" text="Position of completed timers in timerlist" description="Configure where completed timers show up in the timer list.">config.usage.timerlist_finished_timer_position</item>
+ 		<item level="0" text="Info bar timeout" description="Configure for how long the infobar will remain visible after activation.">config.usage.infobar_timeout</item>
+ 		<item level="2" text="Show infobar on channel change" description="When enabled, the infobar will be displayed when changing channels.">config.usage.show_infobar_on_zap</item>
 diff --git a/lib/base/Makefile.inc b/lib/base/Makefile.inc
-index 252655a..52b9282 100644
+index ac6d3b7..377ea29 100644
 --- a/lib/base/Makefile.inc
 +++ b/lib/base/Makefile.inc
-@@ -26,7 +26,8 @@ base_libenigma_base_a_SOURCES = \
+@@ -24,6 +24,7 @@ base_libenigma_base_a_SOURCES = \
+ 	base/thread.cpp \
  	base/httpsstream.cpp \
  	base/httpstream.cpp \
- 	base/wrappers.cpp \
--	base/esimpleconfig.cpp
-+	base/esimpleconfig.cpp \
-+	base/esettings.cpp
++	base/esettings.cpp \
+ 	base/wrappers.cpp
  
  EXTRA_DIST += \
- 	base/eenv.cpp.in
-@@ -63,4 +64,5 @@ baseinclude_HEADERS = \
+@@ -59,4 +60,5 @@ baseinclude_HEADERS = \
+ 	base/thread.h \
  	base/httpsstream.h \
  	base/httpstream.h \
- 	base/wrappers.h \
--	base/esimpleconfig.h
-+	base/esimpleconfig.h \
-+	base/esettings.h
++	base/esettings.h \
+ 	base/wrappers.h
 diff --git a/lib/base/esettings.cpp b/lib/base/esettings.cpp
 new file mode 100644
 index 0000000..45ecf2a
@@ -79,11 +76,11 @@ index 0000000..db366dc
 +
 +#endif
 diff --git a/lib/dvb/Makefile.inc b/lib/dvb/Makefile.inc
-index 6a1f618..0cdc594 100644
+index 8dd9508..bcfc3b7 100644
 --- a/lib/dvb/Makefile.inc
 +++ b/lib/dvb/Makefile.inc
 @@ -40,7 +40,8 @@ dvb_libenigma_dvb_a_SOURCES = \
- 	dvb/encoder.cpp \
+ 	dvb/fbc.cpp \
  	dvb/atsc.cpp \
  	dvb/fcc.cpp \
 -	dvb/fccdecoder.cpp
@@ -93,19 +90,19 @@ index 6a1f618..0cdc594 100644
  dvbincludedir = $(pkgincludedir)/lib/dvb
  dvbinclude_HEADERS = \
 @@ -89,4 +90,5 @@ dvbinclude_HEADERS = \
- 	dvb/encoder.h \
+ 	dvb/fbc.h \
  	dvb/atsc.h \
  	dvb/fcc.h \
 -	dvb/fccdecoder.h
 +	dvb/fccdecoder.h \
 +	dvb/eramtimeshift.h
 diff --git a/lib/dvb/demux.cpp b/lib/dvb/demux.cpp
-index 2d8e614..9133cf1 100644
+index 54258b7..bda9fb2 100644
 --- a/lib/dvb/demux.cpp
 +++ b/lib/dvb/demux.cpp
-@@ -1200,7 +1200,12 @@ int eDVBRecordFileThread::writeData(int len)
+@@ -762,7 +762,12 @@ int eDVBRecordFileThread::writeData(int len)
  		// calls parseData AFTER descrambling to ensure we parse clear data.
- 		if (!m_serviceDescrambler)
+ 		if (!getProtocol() && !m_serviceDescrambler)
  		{
 -			m_ts_parser.parseData(m_current_offset, m_buffer, len);
 +			int parse_result = m_ts_parser.parseData(m_current_offset, m_buffer, len);
@@ -117,7 +114,25 @@ index 2d8e614..9133cf1 100644
  		}
  
  		int written = 0;
-@@ -1618,6 +1623,34 @@ eDVBTSRecorder::~eDVBTSRecorder()
+@@ -1075,7 +1080,16 @@ int eDVBRecordScrambledThread::writeData(int len)
+ 
+ 		// Parse AFTER descrambling for correct Access Points (.ap files)
+ 		if (!getProtocol())
+-			m_ts_parser.parseData(m_current_offset, m_buffer, len);
++		{
++			int parse_result = m_ts_parser.parseData(m_current_offset, m_buffer, len);
++			if (parse_result == -2)
++			{
++				// Damaged TS buffer: drop it and let the timeshift
++				// recovery logic hold playback while the buffer refills.
++				m_event(eFilePushThreadRecorder::evtStreamCorrupt);
++				return len;
++			}
++		}
+ 	}
+ 
+ 	// Call the appropriate parent writeData based on target type:
+@@ -1131,6 +1145,34 @@ eDVBTSRecorder::~eDVBTSRecorder()
  	delete m_thread;
  }
  
@@ -152,7 +167,7 @@ index 2d8e614..9133cf1 100644
  RESULT eDVBTSRecorder::start()
  {
  	std::map<int,int>::iterator i(m_pids.begin());
-@@ -1625,7 +1658,7 @@ RESULT eDVBTSRecorder::start()
+@@ -1138,7 +1180,7 @@ RESULT eDVBTSRecorder::start()
  	if (m_running)
  		return -1;
  
@@ -162,10 +177,10 @@ index 2d8e614..9133cf1 100644
  
  	if (i == m_pids.end())
 diff --git a/lib/dvb/demux.h b/lib/dvb/demux.h
-index ca5f915..953b7aa 100644
+index de44fc1..45c7cd5 100644
 --- a/lib/dvb/demux.h
 +++ b/lib/dvb/demux.h
-@@ -162,12 +162,12 @@ class eDVBRecordFileThread: public eFilePushThreadRecorder
+@@ -95,12 +95,12 @@ class eDVBRecordFileThread: public eFilePushThreadRecorder
  {
  public:
  	eDVBRecordFileThread(int packetsize, int bufferCount, int buffersize = -1, bool sync_mode = false);
@@ -179,19 +194,19 @@ index ca5f915..953b7aa 100644
 +	virtual int getFirstPTS(pts_t &pts);
  	void setTargetFD(int fd) { m_fd_dest = fd; }
  	void enableAccessPoints(bool enable) { m_ts_parser.enableAccessPoints(enable); }
- 	void setDescrambler(ePtr<iServiceScrambled> serviceDescrambler) { m_serviceDescrambler = serviceDescrambler; };
-@@ -289,6 +289,10 @@ public:
- 	RESULT setMonitorFD(int fd) override;
- 	RESULT setCountPID(int slot, int pid) override;
- 	int getCountPID(int slot) override;
+ 	void setDescrambler(ePtr<iServiceScrambled> serviceDescrambler) { m_serviceDescrambler = serviceDescrambler; }
+@@ -204,6 +204,10 @@ public:
+ 
+ 	RESULT setDescrambler(ePtr<iServiceScrambled>);
+ 	void setDiscardOnTimeout(bool discard);
 +	/* Install a replacement push thread before start(). Used by RAM
 +	 * timeshift, which needs a thread that writes into a ring buffer
 +	 * instead of a file. Takes ownership of newThread. */
 +	void replaceThread(eDVBRecordFileThread *newThread);
- 	uint64_t getCountedBytes(int slot) override;
- 
- 	// Wait for first data to be written (for SoftDecoder sync)
-@@ -311,6 +315,9 @@ private:
+ 	bool waitForFirstData(int timeout_ms);
+ 	void setMinWrite(size_t size) override;
+ private:
+@@ -223,6 +227,9 @@ private:
  	eDVBRecordFileThread *m_thread;
  	std::string m_target_filename;
  	int m_packetsize;
@@ -202,21 +217,21 @@ index ca5f915..953b7aa 100644
  
  #endif
 diff --git a/lib/dvb/dvb.cpp b/lib/dvb/dvb.cpp
-index 608a374..5704298 100644
+index 444d2f4..25336db 100644
 --- a/lib/dvb/dvb.cpp
 +++ b/lib/dvb/dvb.cpp
-@@ -1648,8 +1648,8 @@ bool eDVBResourceManager::canMeasureFrontendInputPower()
+@@ -1635,8 +1635,8 @@ bool eDVBResourceManager::canMeasureFrontendInputPower()
  class eDVBChannelFilePush: public eFilePushThread
  {
  public:
 -	eDVBChannelFilePush(int packetsize = 188):
 -		eFilePushThread(packetsize, packetsize * 512),
 +	eDVBChannelFilePush(int packetsize = 188, int flags = 0):
-+		eFilePushThread(packetsize, packetsize * 512, flags),
++		eFilePushThread(IOPRIO_CLASS_BE, 0, packetsize, packetsize * 512, flags),
  		m_iframe_search(0),
  		m_iframe_state(0),
  		m_pid(0),
-@@ -1742,6 +1742,10 @@ void eDVBChannel::frontendStateChanged(iDVBFrontend*fe)
+@@ -1729,6 +1729,10 @@ void eDVBChannel::frontendStateChanged(iDVBFrontend*fe)
  		ourstate = state_tuning;
  	} else if (state == iDVBFrontend::stateLostLock)
  	{
@@ -227,7 +242,7 @@ index 608a374..5704298 100644
  			/* on managed channels, we try to retune in order to re-acquire lock. */
  		if (m_current_frontend_parameters)
  		{
-@@ -2361,7 +2365,19 @@ RESULT eDVBChannel::playSource(ePtr<iTsSource> &source, const char *streaminfo_f
+@@ -2346,7 +2350,19 @@ RESULT eDVBChannel::playSource(ePtr<iTsSource> &source, const char *streaminfo_f
  		}
  	}
  
@@ -248,7 +263,7 @@ index 608a374..5704298 100644
  	m_pvr_thread->enablePVRCommit(1);
  	m_pvr_thread->setStreamMode(m_source->isStream());
  	m_pvr_thread->setScatterGather(this);
-@@ -2448,6 +2464,26 @@ RESULT eDVBChannel::getCurrentPosition(iDVBDemux *decoding_demux, pts_t &pos, in
+@@ -2433,6 +2449,12 @@ RESULT eDVBChannel::getCurrentPosition(iDVBDemux *decoding_demux, pts_t &pos, in
  	return 0;
  }
  
@@ -258,33 +273,18 @@ index 608a374..5704298 100644
 +		m_pvr_thread->forcePosition(offset);
 +}
 +
-+RESULT eDVBChannel::seekSourcePosition(off_t offset)
-+{
-+	if (!m_pvr_thread || offset < 0 || offset % 188)
-+		return -1;
-+	// Apply the new source position while stopped, then flush in playback order.
-+	m_pvr_thread->pause();
-+	m_pvr_thread->forcePosition(offset);
-+	::ioctl(m_pvr_fd_dst, 0);
-+	if (m_cue && m_cue->m_decoding_demux)
-+		m_cue->m_decoding_demux->flush();
-+	m_pvr_thread->resume();
-+	return 0;
-+}
-+
  void eDVBChannel::flushPVR(iDVBDemux *decoding_demux)
  {
  			/* when seeking, we have to ensure that all buffers are flushed.
 diff --git a/lib/dvb/dvb.h b/lib/dvb/dvb.h
-index 3906259..9fd79cd 100644
+index 31c2836..b0d5a70 100644
 --- a/lib/dvb/dvb.h
 +++ b/lib/dvb/dvb.h
-@@ -295,6 +295,8 @@ public:
+@@ -292,6 +292,7 @@ public:
  
  	RESULT getLength(pts_t &len);
  	RESULT getCurrentPosition(iDVBDemux *decoding_demux, pts_t &pos, int mode);
 +	void forceSourcePosition(off_t offset) override;
-+	RESULT seekSourcePosition(off_t offset) override;
  
  	int getUseCount() { return m_use_count; }
  
@@ -757,19 +757,19 @@ index 0000000..7787521
 +
 +#endif // __lib_dvb_eramtimeshift_h
 diff --git a/lib/dvb/filepush.cpp b/lib/dvb/filepush.cpp
-index bcd682c..974d6de 100644
+index 1940c1e..c2257be 100644
 --- a/lib/dvb/filepush.cpp
 +++ b/lib/dvb/filepush.cpp
-@@ -21,6 +21,8 @@ eFilePushThread::eFilePushThread(int blocksize, size_t buffersize, int flags):
- 	 m_messagepump(eApp, 0, "eFilePushThread"),
- 	 m_run_state(0)
+@@ -22,6 +22,8 @@ eFilePushThread::eFilePushThread(int io_prio_class, int io_prio_level, int block
+ 	  m_messagepump(eApp, 0),
+ 	  m_run_state(0)
  {
 +	m_current_position = 0;
 +	m_force_position.store(-1);
  	if (m_buffer == NULL)
  		eFatal("[eFilePushThread] Failed to allocate %zu bytes", buffersize);
  	CONNECT(m_messagepump.recv_msg, eFilePushThread::recvEvent);
-@@ -71,7 +73,18 @@ void eFilePushThread::thread()
+@@ -73,7 +75,18 @@ void eFilePushThread::thread()
  
  		while (!m_stop)
  		{
@@ -789,7 +789,16 @@ index bcd682c..974d6de 100644
  			if (m_sg && !current_span_remaining)
  			{
  				m_sg->getNextSourceSpan(m_current_position, bytes_read, current_span_offset, current_span_remaining, m_blocksize, m_sof);
-@@ -160,10 +173,25 @@ void eFilePushThread::thread()
+@@ -141,7 +154,7 @@ void eFilePushThread::thread()
+ 					pfd.events = POLLIN;
+ #ifdef DREAMNEXTGEN
+ 					// Shorter poll timeout for timeshift to reduce blocking
+-					int poll_timeout = (m_flags == 1) ? 100 : 250;
++					int poll_timeout = (m_flags & FLAGBIT_TIMESHIFT) ? 100 : 250;
+ 					switch (poll(&pfd, 1, poll_timeout))
+ #else
+ 					switch (poll(&pfd, 1, 250)) // wait for 250ms
+@@ -168,10 +181,25 @@ void eFilePushThread::thread()
  				if (m_stop)
  					break;
  
@@ -819,18 +828,22 @@ index bcd682c..974d6de 100644
  				if (m_sof == 0)
  					sendEvent(evtEOF);
  				else
-@@ -174,10 +202,6 @@ void eFilePushThread::thread()
+@@ -182,14 +210,6 @@ void eFilePushThread::thread()
  					sleep(1);
  					continue;
  				}
 -				else if (m_flags == 1) { // timeshift
+-#ifdef DREAMNEXTGEN
+-					usleep(15000);  // 15 milliseconds - balance between responsiveness and CPU
+-#else
 -					usleep(200000);  // 200 milliseconds
+-#endif
 -					continue;
 -				}
  				else if (++eofcount < 10)
  				{
  					eDebug("[eFilePushThread] reached EOF, but the file may grow. delaying 1 second.");
-@@ -250,11 +274,20 @@ void eFilePushThread::start(ePtr<iTsSource> &source, int fd_dest)
+@@ -268,11 +288,20 @@ void eFilePushThread::start(ePtr<iTsSource> &source, int fd_dest)
  	m_source = source;
  	m_fd_dest = fd_dest;
  	m_current_position = 0;
@@ -852,7 +865,7 @@ index bcd682c..974d6de 100644
  {
  	/* if we aren't running, don't bother stopping. */
 diff --git a/lib/dvb/filepush.h b/lib/dvb/filepush.h
-index b95d171..8cb9fba 100644
+index 94497e7..20e832d 100644
 --- a/lib/dvb/filepush.h
 +++ b/lib/dvb/filepush.h
 @@ -8,6 +8,10 @@
@@ -866,7 +879,7 @@ index b95d171..8cb9fba 100644
  class iFilePushScatterGather
  {
  public:
-@@ -33,6 +36,13 @@ public:
+@@ -33,6 +37,13 @@ public:
  	void setStreamMode(int);
  	void setScatterGather(iFilePushScatterGather *);
  
@@ -880,7 +893,7 @@ index b95d171..8cb9fba 100644
  	enum { evtEOF, evtReadError, evtWriteError, evtUser, evtStopped };
  	sigc::signal<void(int)> m_event;
  
-@@ -54,6 +64,10 @@ private:
+@@ -55,6 +66,10 @@ private:
  	unsigned char* m_buffer;
  	off_t m_current_position;
  
@@ -892,10 +905,10 @@ index b95d171..8cb9fba 100644
  
  	eFixedMessagePump<int> m_messagepump;
 diff --git a/lib/dvb/idvb.h b/lib/dvb/idvb.h
-index 71cbe0a..4f600f3 100644
+index 2630a5f..da73202 100644
 --- a/lib/dvb/idvb.h
 +++ b/lib/dvb/idvb.h
-@@ -600,7 +600,8 @@ public:
+@@ -601,7 +601,8 @@ public:
  	virtual RESULT getCurrentFrontendParameters(ePtr<iDVBFrontendParameters> &)=0;
  	enum
  	{
@@ -905,7 +918,7 @@ index 71cbe0a..4f600f3 100644
  	};
  	virtual RESULT connectStateChange(const sigc::slot<void(iDVBChannel*)> &stateChange, ePtr<eConnection> &connection)=0;
  	virtual RESULT connectEvent(const sigc::slot<void(iDVBChannel*,int)> &eventChange, ePtr<eConnection> &connection)=0;
-@@ -686,6 +687,14 @@ public:
+@@ -687,6 +688,11 @@ public:
  		*/
  	virtual RESULT getCurrentPosition(iDVBDemux *decoding_demux, pts_t &pos, int mode) = 0;
  		/* skipping must be done with a cue sheet */
@@ -914,14 +927,11 @@ index 71cbe0a..4f600f3 100644
 +		   without going through the cue sheet. Used by RAM timeshift, whose
 +		   source has no .ap metadata for eDVBTSTools to seek with. */
 +	virtual void forceSourcePosition(off_t /*offset*/) {}
-+		/* Move the source position while the push thread is paused and flush
-+		   the decoder demux so no stale data is decoded afterwards. */
-+	virtual RESULT seekSourcePosition(off_t /*offset*/) { return -1; }
  };
  
  class iDVBSectionReader;
 diff --git a/lib/dvb/pmt.cpp b/lib/dvb/pmt.cpp
-index a64a9ab..6a30060 100644
+index a09fba6..8edebbd 100644
 --- a/lib/dvb/pmt.cpp
 +++ b/lib/dvb/pmt.cpp
 @@ -126,6 +126,9 @@ void eDVBServicePMTHandler::channelEvent(iDVBChannel *channel, int event)
@@ -935,12 +945,12 @@ index a64a9ab..6a30060 100644
  		break;
  	}
 diff --git a/lib/dvb/pmt.h b/lib/dvb/pmt.h
-index 5f145d4..a01980e 100644
+index c6c4471..e635fae 100644
 --- a/lib/dvb/pmt.h
 +++ b/lib/dvb/pmt.h
-@@ -118,6 +118,8 @@ public:
+@@ -117,6 +117,8 @@ public:
+ 
  		eventStopped,
- 		eventStartPvrDescramble,   // start PVR Descramble Convert
  		eventChannelAllocated,
 +		eventStreamCorrupt,        // recorder detected a corrupt TS buffer
 +		eventSignalLost,           // frontend signal lost during stable operation
@@ -948,10 +958,10 @@ index 5f145d4..a01980e 100644
  #ifndef SWIG
  	sigc::signal<void(int)> serviceEvent;
 diff --git a/lib/dvb/pvrparse.cpp b/lib/dvb/pvrparse.cpp
-index f5dcbb6..1eb1bdd 100644
+index 656b01e..00871f7 100644
 --- a/lib/dvb/pvrparse.cpp
 +++ b/lib/dvb/pvrparse.cpp
-@@ -907,6 +907,8 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
+@@ -905,6 +905,8 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
  		eWarning("[eMPEGStreamParserTS] dropping huge adaption field");
  		return 0;
  	}
@@ -960,7 +970,7 @@ index f5dcbb6..1eb1bdd 100644
  
  	pts_t pts = 0;
  	int ptsvalid = 0;
-@@ -914,6 +916,13 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
+@@ -912,6 +914,13 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
  	if (pusi)
  	{
  			// ok, we now have the start of the payload, aligned with the PES packet start.
@@ -974,11 +984,11 @@ index f5dcbb6..1eb1bdd 100644
  		if (pkt[0] || pkt[1] || (pkt[2] != 1))
  		{
  			eWarning("[eMPEGStreamParserTS] broken startcode");
-@@ -923,11 +932,23 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
+@@ -921,11 +930,23 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
  			//}
  			//eDebugNoNewLine("\n");
  
--			return 0; /* Return 0 (not -2): missing/invalid PES start code cannot extract a PTS from this packet, but stream not corrupt */
+-			return 0;
 +			/* A PES packet that starts without the 00 00 01 start code is
 +			 * not a packet we merely cannot read a PTS from - the transport
 +			 * stream itself is damaged at this point. Report it so the
@@ -999,7 +1009,7 @@ index f5dcbb6..1eb1bdd 100644
  			pts  = ((unsigned long long)(pkt[ 9]&0xE))  << 29;
  			pts |= ((unsigned long long)(pkt[10]&0xFF)) << 22;
  			pts |= ((unsigned long long)(pkt[11]&0xFE)) << 14;
-@@ -943,6 +964,11 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
+@@ -941,6 +962,11 @@ int eMPEGStreamParserTS::processPacket(const unsigned char *pkt, off_t offset)
  
  			/* advance to payload */
  		pkt += pkt[8] + 9;
@@ -1011,8 +1021,47 @@ index f5dcbb6..1eb1bdd 100644
  	}
  
  	for (; pkt < (end-4); ++pkt)
+@@ -1080,7 +1106,7 @@ inline int eMPEGStreamParserTS::wantPacket(const unsigned char *pkt) const
+ 	return m_streamtype == eDVBVideo::MPEG2; /* we need all packets for MPEG2, but only PUSI packets for H.264 */
+ }
+ 
+-void eMPEGStreamParserTS::parseData(off_t offset, const void *data, unsigned int len)
++int eMPEGStreamParserTS::parseData(off_t offset, const void *data, unsigned int len)
+ {
+ 	const unsigned char *packet = (const unsigned char*)data;
+ 	const unsigned char *packet_start = packet;
+@@ -1156,7 +1182,9 @@ void eMPEGStreamParserTS::parseData(off_t offset, const void *data, unsigned int
+ 
+ 			if (m_pktptr == m_packetsize)
+ 			{
+-				m_need_next_packet = processPacket(m_pkt, offset + (packet - packet_start));
++				int res = processPacket(m_pkt, offset + (packet - packet_start));
++				if (res != 0) return res;
++				m_need_next_packet = res;
+ 				m_pktptr = 0;
+ 			}
+ 		} else if (len >= (unsigned int)m_header_offset + 4)  /* if we have a full header... */
+@@ -1165,7 +1193,9 @@ void eMPEGStreamParserTS::parseData(off_t offset, const void *data, unsigned int
+ 			{
+ 				if (len >= (unsigned int)m_packetsize)          /* packet complete? */
+ 				{
+-					m_need_next_packet = processPacket(packet, offset + (packet - packet_start)); /* process it now. */
++					int res = processPacket(packet, offset + (packet - packet_start)); /* process it now. */
++					if (res != 0) return res;
++					m_need_next_packet = res;
+ 				} else
+ 				{
+ 					memcpy(m_pkt, packet, len);  /* otherwise queue it up */
+@@ -1191,6 +1221,7 @@ void eMPEGStreamParserTS::parseData(off_t offset, const void *data, unsigned int
+ 		}
+ 	}
+ 	commit();
++	return 0;
+ }
+ 
+ void eMPEGStreamParserTS::addAccessPoint(off_t offset, pts_t pts, bool streamtime)
 diff --git a/lib/dvb/pvrparse.h b/lib/dvb/pvrparse.h
-index 535ab7f..7f68109 100644
+index dbf54bb..ac35b65 100644
 --- a/lib/dvb/pvrparse.h
 +++ b/lib/dvb/pvrparse.h
 @@ -83,6 +83,11 @@ public:
@@ -1027,318 +1076,187 @@ index 535ab7f..7f68109 100644
  private:
  	void close();
  	struct AccessPoint
-diff --git a/lib/python/Components/Timeshift.py b/lib/python/Components/Timeshift.py
-index ddfdb2a..3fae4ad 100644
---- a/lib/python/Components/Timeshift.py
-+++ b/lib/python/Components/Timeshift.py
-@@ -186,7 +186,13 @@ class InfoBarTimeshift:
- 		self["TimeshiftActivateActions"].setEnabled(not self.isSeekable() and self.timeshiftEnabled() and int(config.timeshift.startdelay.value))
- 		state = self.getSeek() is not None and self.timeshiftEnabled()
- 		self["SeekActionsPTS"].setEnabled(state)
--		self["TimeshiftFileActions"].setEnabled(state)
-+		# A RAM buffer cannot be split, saved or exported, so those actions
-+		# have nothing to work on.
-+		self["TimeshiftFileActions"].setEnabled(state and not self.isRamTimeshift())
-+
-+		if self.isRamTimeshift():
-+			self.restartSubtitle()
-+			return
- 
- 		if not state:
- 			self.setSeekState(self.SEEK_STATE_PLAY)
-@@ -229,6 +235,16 @@ class InfoBarTimeshift:
- 		if not self.timeshiftEnabled():
- 			return
- 
-+		# C++ is holding playback while the buffer refills; moving the play
-+		# position here would throw away the delay it is rebuilding.
-+		if self.isRecoveringStream():
-+			print("[Timeshift] SOF ignored: stream recovery is in progress.")
-+			return
-+
-+		# A RAM ring buffer has no separate per-event files to jump between.
-+		if self.isRamTimeshift():
-+			return
-+
- 		# print("[Timeshift]self.pts_currplaying", self.pts_currplaying)
- 		self.pts_nextplaying = 0
- 		if self.pts_currplaying > 1:
-@@ -252,6 +268,16 @@ class InfoBarTimeshift:
- 		if not self.timeshiftEnabled():
- 			return
- 
-+		# See __evSOF: a pending recovery owns the play position.
-+		if self.isRecoveringStream():
-+			print("[Timeshift] EOF ignored: stream recovery is in progress.")
-+			return
-+
-+		# In RAM mode EOF means the buffer is empty or has lapped, not that the
-+		# next event file is ready. Never switch to live because of it.
-+		if self.isRamTimeshift():
-+			return
-+
- 		# print("[Timeshift]self.pts_currplaying", self.pts_currplaying)
- 		self.pts_nextplaying = 0
- 		self.pts_currplaying += 1
-@@ -290,6 +316,11 @@ class InfoBarTimeshift:
- 		# if not int(config.timeshift.startdelay.value):
- 		# 	return
- 
-+		# A RAM ring keeps running across EPG events; there are no per-event
-+		# files to save or roll over.
-+		if self.isRamTimeshift():
-+			return
-+
- 		# Get Current Event Info
- 		service = self.session.nav.getCurrentService()
- 		old_begin_time = self.pts_begintime
-@@ -342,6 +373,18 @@ class InfoBarTimeshift:
- 		service = self.session.nav.getCurrentService()
- 		return service and service.timeshift()
- 
-+	def isRamTimeshift(self):
-+		ts = self.getTimeshift()
-+		return bool(ts and hasattr(ts, "isTimeshiftMemory") and ts.isTimeshiftMemory())
-+
-+	def isRecoveringStream(self):
-+		# While C++ holds playback to let the buffer refill, Python must not
-+		# juggle buffer files or jump the play position: that would discard
-+		# the delay the recovery is trying to rebuild.
-+		service = self.session.nav.getCurrentService()
-+		info = service and service.info()
-+		return bool(info and info.getInfo(iServiceInformation.sIsRecoveringStream) == 1)
-+
- 	def playpauseService2(self):
- 		service = self.session.nav.getCurrentService()
- 		playingref = self.session.nav.getCurrentlyPlayingServiceReference()
-@@ -379,6 +422,11 @@ class InfoBarTimeshift:
- 	def stopTimeshift(self):
- 		# print("[Timeshift]stopTimeshift")
- 		ts = self.getTimeshift()
-+		# RAM buffers hold no files, so there is nothing to save or protect.
-+		if ts and ts.isTimeshiftEnabled() and self.isRamTimeshift():
-+			ts.stopTimeshift(True)
-+			self.__seekableStatusChanged()
-+			return
- 		if ts and ts.isTimeshiftEnabled():
- 			# print("[Timeshift]TEST1")
- 			if int(config.timeshift.startdelay.value) and self.isSeekable():
-@@ -399,6 +447,11 @@ class InfoBarTimeshift:
- 	def stopTimeshiftcheckTimeshiftRunningCallback(self, answer):
- 		# print("[Timeshift]stopTimeshiftcheckTimeshiftRunningCallback")
- 		# print("[Timeshift] answer", answer)
-+		ts = self.getTimeshift()
-+		if answer and ts and self.isRamTimeshift():
-+			ts.stopTimeshift(True)
-+			self.__seekableStatusChanged()
-+			return
- 		if answer and int(config.timeshift.startdelay.value) and self.switchToLive and self.isSeekable():
- 			# print("[Timeshift]TEST4")
- 			self.ptsStop = False
-@@ -459,6 +512,11 @@ class InfoBarTimeshift:
- 	def checkTimeshiftRunning(self, returnFunction):
- 		# print("[Timeshift]checkTimeshiftRunning")
- 		# print("[Timeshift]self.switchToLive", self.switchToLive)
-+		# A RAM buffer has no files that could be exported, so none of the
-+		# save prompts below apply and we can stop straight away.
-+		if self.isRamTimeshift():
-+			returnFunction(True)
-+			return
- 		if self.ptsStop:
- 			returnFunction(True)
- 		elif (self.isSeekable() and self.timeshiftEnabled() or self.save_current_timeshift) and config.usage.check_timeshift.value:
-@@ -508,6 +566,8 @@ class InfoBarTimeshift:
- 			InfoBarTimeshift.saveTimeshiftActions(self, answer, returnFunction)
- 
- 	def eraseTimeshiftFile(self):
-+		if self.isRamTimeshift():
-+			return
- 		for filename in listdir(config.usage.timeshift_path.value):
- 			if filename.startswith("timeshift.") and not filename.endswith((".del", ".copy")):
- 				self.BgFileEraser.erase("%s%s" % (config.usage.timeshift_path.value, filename))
-@@ -526,6 +586,18 @@ class InfoBarTimeshift:
- 		if self.ptsCheckTimeshiftPath() is False or self.session.screen["Standby"].boolean is True or self.ptsLiveTVStatus() is False or (config.timeshift.stopwhilerecording.value and self.pts_record_running):
- 			return
- 
-+		# A RAM ring has no per-event files, so the hardlink/next-file
-+		# bookkeeping below must be skipped entirely.
-+		if self.isRamTimeshift():
-+			ts = self.getTimeshift()
-+			if not ts.isTimeshiftEnabled() and ts.startTimeshift():
-+				print("[Timeshift] Unable to start RAM timeshift.")
-+				return
-+			self.pts_starttime = time()
-+			self.save_timeshift_postaction = None
-+			self.__seekableStatusChanged()
-+			return
-+
- 		# Set next-file on event change only when watching latest timeshift ...
- 		if self.isSeekable() and self.pts_eventcount == self.pts_currplaying:
- 			pts_setnextfile = True
-@@ -583,6 +655,10 @@ class InfoBarTimeshift:
- 		Notifications.AddNotification(MessageBox, _("[TimeShift] Restarting Timeshift!"), MessageBox.TYPE_INFO, timeout=5)
- 
- 	def saveTimeshiftEventPopup(self):
-+		# A RAM buffer holds no files, so there is nothing to offer for saving.
-+		if self.isRamTimeshift():
-+			Notifications.AddNotification(MessageBox, _("RAM timeshift cannot be saved as a recording."), MessageBox.TYPE_INFO, timeout=5)
-+			return
- 		filecount = 0
- 		entrylist = [(_("Current Event:") + " %s" % self.pts_curevent_name, "savetimeshift")]
- 
-@@ -634,6 +710,11 @@ class InfoBarTimeshift:
- 
- 	def SaveTimeshift(self, timeshiftfile=None, mergelater=False):
- 		# print("[Timeshift]SaveTimeshift")
-+		# A RAM buffer cannot be exported as a recording.
-+		if self.isRamTimeshift():
-+			Notifications.AddNotification(MessageBox, _("RAM timeshift cannot be saved as a recording."), MessageBox.TYPE_INFO, timeout=5)
-+			self.save_current_timeshift = False
-+			return
- 		self.save_current_timeshift = False
- 		savefilename = None
- 		if timeshiftfile is not None:
-@@ -803,7 +884,10 @@ class InfoBarTimeshift:
- 
- 	def ptsCleanTimeshiftFolder(self):
- 		# print("[Timeshift]!!!!!!!!!!!!!!!!!!!!! ptsCleanTimeshiftFolder")
--		if self.ptsCheckTimeshiftPath() is False or self.session.screen["Standby"].boolean is True:
-+		# Nothing is written to disk in RAM mode, so there is nothing to clean.
-+		if self.isRamTimeshift() or self.session.screen["Standby"].boolean is True:
-+			return
-+		if self.ptsCheckTimeshiftPath() is False:
- 			return
- 
- 		for filename in listdir(config.usage.timeshift_path.value):
-@@ -879,6 +963,9 @@ class InfoBarTimeshift:
- 
- 	def ptsCreateHardlink(self):
- 		# print("[Timeshift]ptsCreateHardlink")
-+		# RAM mode has no file in the timeshift directory to link to.
-+		if self.isRamTimeshift():
-+			return
- 		for filename in listdir(config.usage.timeshift_path.value):
- 			# if filename.startswith("timeshift") and not os.path.splitext(filename)[1]:
- 			if filename.startswith("timeshift.") and not filename.endswith((".sc", ".del", ".copy", ".ap")):
-@@ -1219,6 +1306,13 @@ class InfoBarTimeshift:
- 		# Reset Seek Pointer
- 		self.ptsSeekPointerReset()
- 
-+		# There are no per-event files in a RAM ring buffer, so the whole
-+		# "advance to the next pts_livebuffer_* file" logic below must not
-+		# run: it would look for files that never exist and drop playback
-+		# back to live as a side effect.
-+		if self.isRamTimeshift():
-+			return
-+
- 		# print("[Timeshift]self.pts_switchtolive", self.pts_switchtolive)
- 		if self.pts_switchtolive:
- 			# print("[Timeshift]!!!!! TEST1")
-@@ -1245,8 +1339,9 @@ class InfoBarTimeshift:
- 		ts = self.getTimeshift()
- 		if ts is None:
- 			return
--# Prepend timeshift dir, *unless* we are setting nothing ("")
--		if nexttsfile != "":
-+# Prepend timeshift dir, *unless* we are setting nothing ("") or the buffer
-+# lives in RAM, where there is no file to point at.
-+		if nexttsfile != "" and not self.isRamTimeshift():
- 			nexttsfile = "%s%s" % (config.usage.timeshift_path.value, nexttsfile)
- 		# print("[Timeshift]!!! SET NextPlaybackFile: %s" % nexttsfile)
- 		ts.setNextPlaybackFile(nexttsfile)
-@@ -1265,6 +1360,9 @@ class InfoBarTimeshift:
- 			self.setSeekState(self.makeStateBackward(int(-self.pts_lastseekspeed)))
- 
- 	def ptsCheckTimeshiftPath(self):
-+		# RAM timeshift does not need a writable directory on a storage device.
-+		if self.isRamTimeshift():
-+			return True
- 		if fileExists(config.usage.timeshift_path.value, "w"):
- 			return True
- 		else:
+@@ -115,7 +120,7 @@ class eMPEGStreamParserTS: public eMPEGStreamInformationWriter
+ {
+ public:
+ 	eMPEGStreamParserTS(int packetsize = 188);
+-	void parseData(off_t offset, const void *data, unsigned int len);
++	int parseData(off_t offset, const void *data, unsigned int len);
+ 	void setPid(int pid, iDVBTSRecorder::timing_pid_type pidtype, int streamtype);
+ 	int getLastPTS(pts_t &last_pts);
+ 	int getFirstPTS(pts_t &first_pts);
 diff --git a/lib/python/Components/UsageConfig.py b/lib/python/Components/UsageConfig.py
-index b743e6d..213d34a 100644
+index 7ebdd8f..d2a78a2 100644
 --- a/lib/python/Components/UsageConfig.py
 +++ b/lib/python/Components/UsageConfig.py
-@@ -3,7 +3,7 @@ import locale
- import os
- import skin
+@@ -2,7 +2,7 @@ from Components.Harddisk import harddiskmanager
+ from Components.Console import Console
+ from Components.config import ConfigSubsection, ConfigYesNo, config, ConfigSelection, ConfigText, ConfigNumber, ConfigSet, ConfigLocations, ConfigSelectionNumber, ConfigClock, ConfigSlider, ConfigEnableDisable, ConfigSubDict, ConfigDictionarySet, ConfigInteger, ConfigPassword, ConfigIP, NoSave
+ from Tools.Directories import defaultRecordingLocation
+-from enigma import setTunerTypePriorityOrder, setPreferredTuner, setSpinnerOnOff, setEnableTtCachingOnOff, eEnv, eDVBDB, Misc_Options, eBackgroundFileEraser, eServiceEvent, eDVBLocalTimeHandler, eEPGCache, eTimer
++from enigma import setTunerTypePriorityOrder, setPreferredTuner, setSpinnerOnOff, setEnableTtCachingOnOff, eEnv, eDVBDB, Misc_Options, eBackgroundFileEraser, eServiceEvent, eDVBLocalTimeHandler, eEPGCache, eTimer, eSettings
+ from Components.About import GetIPsFromNetworkInterfaces
+ from Components.NimManager import nimmanager
+ from Components.Renderer.FrontpanelLed import ledPatterns, PATTERN_ON, PATTERN_OFF, PATTERN_BLINK
+@@ -265,6 +265,16 @@ def InitUsageConfig():
+ 		choicelist.append((str(i), ngettext("%d minute", "%d minutes", m) % m))
+ 	config.usage.timeshift_start_delay = ConfigSelection(default="0", choices=choicelist)
  
--from enigma import eDVBDB, eEPGCache, setTunerTypePriorityOrder, setPreferredTuner, setSpinnerOnOff, setEnableTtCachingOnOff, eEnv, Misc_Options, eBackgroundFileEraser, eServiceEvent, RT_HALIGN_LEFT, RT_HALIGN_RIGHT, RT_HALIGN_CENTER, RT_VALIGN_CENTER, RT_WRAP
-+from enigma import eDVBDB, eEPGCache, setTunerTypePriorityOrder, setPreferredTuner, setSpinnerOnOff, setEnableTtCachingOnOff, eEnv, Misc_Options, eBackgroundFileEraser, eServiceEvent, eSettings, RT_HALIGN_LEFT, RT_HALIGN_RIGHT, RT_HALIGN_CENTER, RT_VALIGN_CENTER, RT_WRAP
- 
- from Components.Harddisk import harddiskmanager
- from Components.config import config, ConfigBoolean, ConfigDictionarySet, ConfigDirectory, ConfigInteger, ConfigIP, ConfigLocations, ConfigNumber, ConfigPassword, ConfigSelection, ConfigSelectionNumber, ConfigSet, ConfigSlider, ConfigSubsection, ConfigText, ConfigYesNo, NoSave
-@@ -936,6 +936,19 @@ def InitUsageConfig():
- 	config.timeshift.isRecording = NoSave(ConfigYesNo(default=False))
- 	config.timeshift.stream_warning = ConfigYesNo(default=True)
- 
-+	# Precise Recovery System: after a stream error, playback is held until the
-+	# buffer has refilled by this much extra, so the gap is skipped instead of
-+	# being decoded as glitches.
++	# Precise Recovery System and in-memory (RAM) timeshift.
++	# recoveryBufferDelay is read by the C++ side from config.timeshift.
++	config.timeshift = ConfigSubsection()
 +	config.timeshift.recoveryBufferDelay = ConfigSelection(default="300", choices=[(str(x), _("%d ms") % x) for x in range(100, 1500, 100)])
-+	# In-memory timeshift. 0 keeps the classic disk-backed buffer. Any other
-+	# value makes the buffer live in RAM and makes the box remember that many
-+	# seconds of television; the setting is pushed into C++ below.
 +	config.timeshift.ramBufferDelay = ConfigSelection(default="0", choices=[("0", _("Disabled"))] + [(str(x), ngettext("%d second", "%d seconds", x) % x) for x in (5, 10, 15, 20, 30)])
 +
 +	def setRamTimeshiftDelay(configElement):
 +		eSettings.setRamTimeshift(int(configElement.value))
 +	config.timeshift.ramBufferDelay.addNotifier(setRamTimeshiftDelay, initial_call=True)
 +
- 	config.seek = ConfigSubsection()
- 	config.seek.baractivation = ConfigSelection([("leftright", _("Long Left / Right")), ("ffrw", _("Long << / >>"))], "leftright")
- 	config.seek.sensibility = ConfigSelectionNumber(min=1, max=10, stepwidth=1, default=10, wraparound=True)
+ 	config.usage.alternatives_priority = ConfigSelection(default="0", choices=[
+ 		("0", "DVB-S/-C/-T"),
+ 		("1", "DVB-S/-T/-C"),
+diff --git a/lib/python/Screens/InfoBarGenerics.py b/lib/python/Screens/InfoBarGenerics.py
+index f341fd0..5d34858 100644
+--- a/lib/python/Screens/InfoBarGenerics.py
++++ b/lib/python/Screens/InfoBarGenerics.py
+@@ -2089,6 +2089,19 @@ class InfoBarTimeshift:
+ 		service = self.session.nav.getCurrentService()
+ 		return service and service.timeshift()
+ 
++	def isRamTimeshift(self):
++		# The C++ service factory uses the same setting to decide whether the
++		# timeshift buffer lives in RAM. RAM buffers have no files to save,
++		# split, hardlink or erase.
++		return int(config.timeshift.ramBufferDelay.value) > 0
++
++	def isRecoveringStream(self):
++		# While C++ holds playback to let the buffer refill, Python must not
++		# jump the play position or switch to live.
++		service = self.session.nav.getCurrentService()
++		info = service and service.info()
++		return bool(info and info.getInfo(iServiceInformation.sIsRecoveringStream) == 1)
++
+ 	def timeshiftEnabled(self):
+ 		ts = self.getTimeshift()
+ 		return ts and ts.isTimeshiftEnabled()
+@@ -2163,6 +2176,15 @@ class InfoBarTimeshift:
+ 	def stopTimeshift(self):
+ 		ts = self.getTimeshift()
+ 		if ts and ts.isTimeshiftEnabled():
++			# A RAM buffer holds no files, so there is nothing to save or
++			# protect: stop it straight away.
++			if self.isRamTimeshift():
++				ts.stopTimeshift(True)
++				self.pvrStateDialog.hide()
++				self.setCurrentEventTimer()
++				self.setLCDsymbolTimeshift()
++				self.__seekableStatusChanged()
++				return 0
+ 			if int(config.usage.timeshift_start_delay.value):
+ 				ts.switchToLive()
+ 			else:
+@@ -2172,6 +2194,13 @@ class InfoBarTimeshift:
+ 
+ 	def stopTimeshiftcheckTimeshiftRunningCallback(self, answer):
+ 		ts = self.getTimeshift()
++		if answer and ts and self.isRamTimeshift():
++			ts.stopTimeshift(True)
++			self.pvrStateDialog.hide()
++			self.setCurrentEventTimer()
++			self.setLCDsymbolTimeshift()
++			self.__seekableStatusChanged()
++			return
+ 		if answer and ts:
+ 			ts.stopTimeshift()
+ 			self.pvrStateDialog.hide()
+@@ -2197,7 +2226,7 @@ class InfoBarTimeshift:
+ 			ts.activateTimeshift() # activate timeshift will automatically pause
+ 			self.setSeekState(self.SEEK_STATE_PAUSE)
+ 			seekable = self.getSeek()
+-			if seekable is not None:
++			if seekable is not None and not self.isRamTimeshift():
+ 				seekable.seekTo(-90000) # seek approx. 1 sec before end
+ 			self.timeshift_was_activated = True
+ 		if back:
+@@ -2267,6 +2296,10 @@ class InfoBarTimeshift:
+ 			self.ts_start_delay_timer.start(int(config.usage.timeshift_start_delay.value) * 1000, True)
+ 
+ 	def checkTimeshiftRunning(self, returnFunction, timeout=-1):
++		if self.isRamTimeshift():
++			# RAM timeshift cannot be saved, and stopping it is harmless.
++			returnFunction(True)
++			return
+ 		if self.timeshiftEnabled() and config.usage.check_timeshift.value and self.timeshift_was_activated:
+ 			message = _("Stop timeshift?")
+ 			if not self.save_timeshift_file:
+@@ -2304,6 +2337,8 @@ class InfoBarTimeshift:
+ 		self.timeshift_was_activated = False
+ 
+ 	def saveTimeshiftFiles(self):
++		if self.isRamTimeshift():
++			return
+ 		if self.save_timeshift_file and self.current_timeshift_filename and self.new_timeshift_filename:
+ 			if config.usage.timeshift_path.value and not self.save_timeshift_in_movie_dir:
+ 				dirname = config.usage.timeshift_path.value
+@@ -2337,6 +2372,8 @@ class InfoBarTimeshift:
+ 		return remaining
+ 
+ 	def saveTimeshiftFileForEvent(self):
++		if self.isRamTimeshift():
++			return
+ 		if self.timeshiftEnabled() and self.save_timeshift_only_current_event and self.timeshift_was_activated and self.save_timeshift_file:
+ 			message = _("Current event is over.\nSelect an option to save the timeshift file.")
+ 			choice = [(_("Save and stop timeshift"), "save"), (_("Save and restart timeshift"), "restart"), (_("Don't save and stop timeshift"), "stop"), (_("Do nothing"), "continue")]
 diff --git a/lib/python/enigma_python.i b/lib/python/enigma_python.i
-index a9c6f3e..7390719 100644
+index 806e7c9..0eede0c 100644
 --- a/lib/python/enigma_python.i
 +++ b/lib/python/enigma_python.i
-@@ -42,6 +42,7 @@ is usually caused by not marking PSignals as immutable.
+@@ -40,6 +40,7 @@ is usually caused by not marking PSignals as immutable.
+ #include <lib/base/smartptr.h>
+ #include <lib/base/eenv.h>
  #include <lib/base/eerror.h>
- #include <lib/base/message.h>
- #include <lib/base/modelinformation.h>
 +#include <lib/base/esettings.h>
+ #include <lib/base/message.h>
  #include <lib/base/e2avahi.h>
  #include <lib/driver/rc.h>
- #include <lib/driver/rcinput_swig.h>
-@@ -191,6 +192,7 @@ typedef long time_t;
+@@ -168,6 +169,7 @@ typedef long time_t;
+ 
  %immutable eSocketNotifier::activated;
  %include <lib/base/ebase.h>
- %include <lib/base/modelinformation.h>
 +%include <lib/base/esettings.h>
  %include <lib/base/smartptr.h>
  %include <lib/service/event.h>
  %include <lib/service/iservice.h>
 diff --git a/lib/service/Makefile.inc b/lib/service/Makefile.inc
-index a16fb2c..ac531aa 100644
+index 0970795..e31bad6 100644
 --- a/lib/service/Makefile.inc
 +++ b/lib/service/Makefile.inc
-@@ -20,7 +20,8 @@ service/servicepeer.cpp \
- service/servicets.cpp \
- service/servicewebts.cpp \
- service/servicedvbsoftdecoder.cpp \
--service/audiochanneldetector.cpp
-+service/audiochanneldetector.cpp \
-+service/eramserviceplay.cpp
+@@ -17,7 +17,8 @@ service_libenigma_service_a_SOURCES = \
+ 	service/servicehdmi.cpp \
+ 	service/servicepeer.cpp \
+ 	service/servicets.cpp \
+-	service/servicewebts.cpp
++	service/servicewebts.cpp \
++	service/eramserviceplay.cpp
  
- if HAS_SOFTWARE_HDR_DETECTION
+ serviceincludedir = $(pkgincludedir)/lib/service
+ serviceinclude_HEADERS = \
+@@ -36,7 +37,8 @@ serviceinclude_HEADERS = \
+ 	service/servicehdmi.h \
+ 	service/servicepeer.h \
+ 	service/servicets.h \
+-	service/servicewebts.h
++	service/servicewebts.h \
++	service/eramserviceplay.h
+ 
+ if HAVE_LIBXINE
  service_libenigma_service_a_SOURCES += \
-@@ -48,7 +49,8 @@ service/servicepeer.h \
- service/servicets.h \
- service/servicewebts.h \
- service/servicedvbsoftdecoder.h \
--service/audiochanneldetector.h
-+service/audiochanneldetector.h \
-+service/eramserviceplay.h
- 
- if HAS_SOFTWARE_HDR_DETECTION
- serviceinclude_HEADERS += \
 diff --git a/lib/service/eramserviceplay.cpp b/lib/service/eramserviceplay.cpp
 new file mode 100644
-index 0000000..3b2b848
+index 0000000..468bf8a
 --- /dev/null
 +++ b/lib/service/eramserviceplay.cpp
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,333 @@
 +#include "eramserviceplay.h"
 +#include <algorithm>
 +#include <lib/base/cfile.h>
@@ -1411,7 +1329,7 @@ index 0000000..3b2b848
 +	// streaminfo loading alive while .sc is updated by the recorder.
 +	m_timeshift_file = "/tmp/ram_timeshift";
 +	m_record->setTargetFilename(m_timeshift_file);
-+	CFile::writeStr("/tmp/ram_timeshift.ap", "");
++	CFile::write("/tmp/ram_timeshift.ap", "");
 +	m_timeshift_enabled = 1;
 +	updateTimeshiftPids();
 +
@@ -1432,8 +1350,8 @@ index 0000000..3b2b848
 +		return sret;
 +	}
 +
-+	CFile::writeStr("/proc/stb/lcd/symbol_timeshift", "1");
-+	CFile::writeStr("/proc/stb/lcd/symbol_record", "1");
++	CFile::write("/proc/stb/lcd/symbol_timeshift", "1");
++	CFile::write("/proc/stb/lcd/symbol_record", "1");
 +	eDebug("[eRamServicePlay] recording started (%zuMB)", m_capacity_bytes >> 20);
 +	return 0;
 +}
@@ -1562,8 +1480,8 @@ index 0000000..3b2b848
 +	m_ram_ring.reset();
 +	m_timeshift_enabled = 0;
 +
-+	CFile::writeStr("/proc/stb/lcd/symbol_timeshift", "0");
-+	CFile::writeStr("/proc/stb/lcd/symbol_record", "0");
++	CFile::write("/proc/stb/lcd/symbol_timeshift", "0");
++	CFile::write("/proc/stb/lcd/symbol_record", "0");
 +
 +	::unlink("/tmp/ram_timeshift.ap");
 +	::unlink("/tmp/ram_timeshift.sc");
@@ -1594,23 +1512,6 @@ index 0000000..3b2b848
 +		return -1;
 +	}
 +	return eDVBServicePlay::seekRelative(direction, to);
-+}
-+
-+RESULT eRamServicePlay::seekTimeshiftDelay(int milliseconds) {
-+	if (milliseconds < 0 || milliseconds > 60000 || !m_timeshift_active || !m_ram_ring
-+		|| m_stream_corruption_detected)
-+		return -1;
-+	const off_t offset = m_ram_ring->findDelayOffset((pts_t)milliseconds * 90);
-+	ePtr<iDVBPVRChannel> channel;
-+	if (offset < 0 || m_service_handler_timeshift.getPVRChannel(channel) || !channel)
-+		return -1;
-+	eDebug("[eRamServicePlay] Synchronization seek: delay=%d ms, offset=%lld", milliseconds, (long long)offset);
-+	const RESULT result = channel->seekSourcePosition(offset);
-+	// An explicit synchronization seek supersedes the old recovery position.
-+	// Otherwise the post-gap check can wait for a timestamp we just skipped.
-+	if (!result)
-+		resetRecoveryState();
-+	return result;
 +}
 +
 +RESULT eRamServicePlay::saveTimeshiftFile() {
@@ -1691,10 +1592,10 @@ index 0000000..3b2b848
 +}
 diff --git a/lib/service/eramserviceplay.h b/lib/service/eramserviceplay.h
 new file mode 100644
-index 0000000..0efde50
+index 0000000..223f05d
 --- /dev/null
 +++ b/lib/service/eramserviceplay.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,69 @@
 +#ifndef __lib_service_eramserviceplay_h
 +#define __lib_service_eramserviceplay_h
 +
@@ -1731,9 +1632,7 @@ index 0000000..0efde50
 +	// Timeshift management
 +	RESULT activateTimeshift() override;
 +	RESULT saveTimeshiftFile() override; // no-op: nothing on disk
-+	bool isTimeshiftMemory() override { return true; }
-+	RESULT seekTimeshiftDelay(int milliseconds) override;
-+	long long getTimeshiftFileSize() override { return -1; }
++	RESULT setNextPlaybackFile(const char *fn) override { return 0; } // no files in RAM mode
 +	void serviceEventTimeshift(int event) override;
 +
 +	RESULT timeshift(ePtr<iTimeshiftService>& ptr) override { ptr = this; return 0; }
@@ -1767,50 +1666,32 @@ index 0000000..0efde50
 +
 +#endif // __lib_service_eramserviceplay_h
 diff --git a/lib/service/iservice.h b/lib/service/iservice.h
-index e17d410..d1c1e0b 100644
+index c7aa2a2..988c185 100644
 --- a/lib/service/iservice.h
 +++ b/lib/service/iservice.h
-@@ -426,6 +426,7 @@ public:
- 
+@@ -409,6 +409,7 @@ public:
  		sGamma,
- 		sVideoInfo,
-+		sIsRecoveringStream,	/* 1 while timeshift playback is held for stream recovery */
+ 
  		sIsSoftCSA,			/* 1 if current service uses software descrambling */
++		sIsRecoveringStream,	/* 1 while timeshift playback is held for stream recovery */
  
- 		sHDRType,			/* 0=SDR 1=HDR10 2=HLG 3=HDR */
-@@ -693,6 +694,17 @@ public:
- 	virtual RESULT saveTimeshiftFile()=0;
- 	virtual std::string getTimeshiftFilename()=0;
- 	virtual void switchToLive()=0;
-+	// Confirmed, complete TS packets across all parts; -1 when unavailable.
-+	virtual long long getTimeshiftFileSize() { return -1; }
-+	// RAM sources have no recording file and must bypass disk PTS bookkeeping.
-+	virtual bool isTimeshiftMemory() { return false; }
-+	// Optional, bounded RAM-buffer repositioning for external-audio synchronization.
-+	// Does not enable general seeking or change ordinary timeshift recovery.
-+	virtual RESULT seekTimeshiftDelay(int /*milliseconds*/) { return -1; }
-+	// Opt-in recovery for plugin-owned external-audio synchronization buffers.
-+	virtual RESULT setTimeshiftSyncEnabled(bool /*enabled*/) { return -1; }
-+	// Incoming and decoded timestamps in the same 90 kHz stream clock domain.
-+	virtual RESULT getTimeshiftDelay(pts_t &SWIG_NAMED_OUTPUT(delay)) { delay = 0; return -1; }
- };
- SWIG_TEMPLATE_TYPEDEF(ePtr<iTimeshiftService>, iTimeshiftServicePtr);
- 
+ 		sUser = 0x100
+ 	};
 diff --git a/lib/service/servicedvb.cpp b/lib/service/servicedvb.cpp
-index d0f3ace..aa7f7d4 100644
+index 9c4170f..3a84ef5 100644
 --- a/lib/service/servicedvb.cpp
 +++ b/lib/service/servicedvb.cpp
-@@ -31,7 +31,9 @@
+@@ -24,7 +24,9 @@
  #include <lib/base/nconfig.h> // access to python config
  #include <lib/base/httpsstream.h>
  #include <lib/base/httpstream.h>
 +#include <lib/base/esettings.h>
  #include <lib/service/servicedvbfcc.h>
 +#include <lib/service/eramserviceplay.h>
- #include <lib/service/servicemp3.h>
  #include "servicepeer.h"
  
-@@ -974,6 +976,10 @@ RESULT eServiceFactoryDVB::play(const eServiceReference &ref, ePtr<iPlayableServ
+ // Software descrambling
+@@ -943,6 +945,10 @@ RESULT eServiceFactoryDVB::play(const eServiceReference &ref, ePtr<iPlayableServ
  		// check resources...
  	if (eFCCServiceManager::checkAvailable(ref))
  		ptr = new eDVBServiceFCCPlay(ref, service);
@@ -1821,16 +1702,18 @@ index d0f3ace..aa7f7d4 100644
  	else
  		ptr = new eDVBServicePlay(ref, service);
  	return 0;
-@@ -1105,6 +1111,8 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
- 	m_cutlist_enabled(1),
+@@ -1068,13 +1074,17 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
  	m_subtitle_widget(0),
  	m_subtitle_sync_timer(eTimer::create(eApp)),
+ 	m_nownext_timer(eTimer::create(eApp)),
+-	m_soft_decoder_video_info_valid(false)
++	m_soft_decoder_video_info_valid(false),
 +	m_precise_recovery_timer(eTimer::create(eApp)),
 +	m_original_timeshift_delay(0),
- 	m_stream_corruption_detected(false),
- 	m_soft_decoder_video_info_valid(false),
- 	m_nownext_timer(eTimer::create(eApp))
-@@ -1117,6 +1125,7 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
++	m_stream_corruption_detected(false)
+ {
+ 	if (connect_event)
+ 		CONNECT(m_service_handler.serviceEvent, eDVBServicePlay::serviceEvent);
  	CONNECT(m_service_handler_timeshift.serviceEvent, eDVBServicePlay::serviceEventTimeshift);
  	CONNECT(m_event_handler.m_eit_changed, eDVBServicePlay::gotNewEvent);
  	CONNECT(m_subtitle_sync_timer->timeout, eDVBServicePlay::checkSubtitleTiming);
@@ -1838,7 +1721,7 @@ index d0f3ace..aa7f7d4 100644
  	CONNECT(m_nownext_timer->timeout, eDVBServicePlay::updateEpgCacheNowNext);
  }
  
-@@ -1266,21 +1275,62 @@ void eDVBServicePlay::serviceEvent(int event)
+@@ -1224,22 +1234,62 @@ void eDVBServicePlay::serviceEvent(int event)
  		break;
  	}
  	case eDVBServicePMTHandler::eventNoResources:
@@ -1895,16 +1778,16 @@ index d0f3ace..aa7f7d4 100644
  		eDebug("[eDVBServicePlay] eventNewProgramInfo timeshift_enabled=%d timeshift_active=%d", m_timeshift_enabled, m_timeshift_active);
  		if (m_timeshift_enabled)
  			updateTimeshiftPids();
-+
+ 
 +		// Re-tuned during an active recovery: let the recovery state machine
 +		// keep control and resume playback at the preserved delay.
 +		if (m_stream_corruption_detected)
 +			break;
 +
- 		if (m_csa_session && !m_csa_session->isEcmAnalyzed())
+ 		if ((csa_is_auto() || csa_from_whitelist()) && m_csa_session && !m_csa_session->isEcmAnalyzed())
  		{
  			eDVBServicePMTHandler::program program;
-@@ -1364,6 +1414,261 @@ void eDVBServicePlay::serviceEvent(int event)
+@@ -1321,6 +1371,261 @@ void eDVBServicePlay::serviceEvent(int event)
  	}
  }
  
@@ -2166,7 +2049,7 @@ index d0f3ace..aa7f7d4 100644
  void eDVBServicePlay::serviceEventTimeshift(int event)
  {
  	switch (event)
-@@ -1425,6 +1730,22 @@ void eDVBServicePlay::serviceEventTimeshift(int event)
+@@ -1382,6 +1687,22 @@ void eDVBServicePlay::serviceEventTimeshift(int event)
  			m_event((iPlayableService*)this, evSOF);
  		break;
  	case eDVBServicePMTHandler::eventEOF:
@@ -2189,25 +2072,26 @@ index d0f3ace..aa7f7d4 100644
  		if ((!m_is_paused) && (m_skipmode >= 0))
  		{
  			if (m_timeshift_file_next.empty())
-@@ -1812,7 +2133,9 @@ RESULT eDVBServicePlay::getLength(pts_t &len)
+@@ -1708,8 +2029,9 @@ RESULT eDVBServicePlay::getLength(pts_t &len)
  RESULT eDVBServicePlay::pause()
  {
  	eDebug("[eDVBServicePlay] pause");
 -	setFastForward_internal(0, m_slowmotion || m_fastforward > 1);
+-
 +	if (m_timeshift_sync_enabled && m_stream_corruption_detected)
 +		resetRecoveryState();
 +	setFastForward_internal(0, m_slowmotion || m_fastforward > 1 || m_skipmode != 0);
  	// Check SoftDecoder first (only if session is active AND not in timeshift playback)
- 	// During timeshift playback, we use the normal decoder for the timeshift file
  	if (m_soft_decoder && m_csa_session && m_csa_session->isActive() && !m_timeshift_active)
-@@ -1835,19 +2158,35 @@ RESULT eDVBServicePlay::pause()
+ 	{
+@@ -1730,13 +2052,18 @@ RESULT eDVBServicePlay::pause()
  RESULT eDVBServicePlay::unpause()
  {
  	eDebug("[eDVBServicePlay] unpause");
 -	setFastForward_internal(0, m_slowmotion || m_fastforward > 1);
+-
 +	setFastForward_internal(0, m_slowmotion || m_fastforward > 1 || m_skipmode != 0);
  	// Check SoftDecoder first (only if session is active AND not in timeshift playback)
- 	// During timeshift playback, we use the normal decoder for the timeshift file
  	if (m_soft_decoder && m_csa_session && m_csa_session->isActive() && !m_timeshift_active)
  	{
  		m_slowmotion = 0;
@@ -2220,7 +2104,8 @@ index d0f3ace..aa7f7d4 100644
 +		}
  		return m_soft_decoder->play();
  	}
- 	if (m_decoder)
+ 
+@@ -1744,6 +2071,16 @@ RESULT eDVBServicePlay::unpause()
  	{
  		m_slowmotion = 0;
  		m_is_paused = 0;
@@ -2237,7 +2122,7 @@ index d0f3ace..aa7f7d4 100644
  		return m_decoder->play();
  	} else
  		return -1;
-@@ -1856,6 +2195,8 @@ RESULT eDVBServicePlay::unpause()
+@@ -1752,6 +2089,8 @@ RESULT eDVBServicePlay::unpause()
  RESULT eDVBServicePlay::seekTo(pts_t to)
  {
  	eDebug("[eDVBServicePlay] seekTo %lld", to);
@@ -2246,7 +2131,7 @@ index d0f3ace..aa7f7d4 100644
  
  	if (!m_decode_demux)
  		return -1;
-@@ -1878,6 +2219,8 @@ RESULT eDVBServicePlay::seekTo(pts_t to)
+@@ -1774,6 +2113,8 @@ RESULT eDVBServicePlay::seekTo(pts_t to)
  RESULT eDVBServicePlay::seekRelative(int direction, pts_t to)
  {
  	eDebug("[eDVBServicePlay] seekRelative %d, %lld", direction, to);
@@ -2255,7 +2140,7 @@ index d0f3ace..aa7f7d4 100644
  
  	if (!m_decode_demux)
  		return -1;
-@@ -2322,6 +2665,8 @@ int eDVBServicePlay::getInfo(int w)
+@@ -2194,6 +2535,8 @@ int eDVBServicePlay::getInfo(int w)
  		return resIsString;
  	case sDVBState:
  		return m_tune_state;
@@ -2264,22 +2149,43 @@ index d0f3ace..aa7f7d4 100644
  	default:
  		break;
  	}
-@@ -3024,13 +3369,13 @@ void eDVBServicePlay::recordEvent(int event) {
- 			eWarning("[eDVBServicePlay] recordEvent write error");
- 			return;
- 		case iDVBTSRecorder::eventStreamCorrupt: {
--			return; // Disabled for now.
- 			// Do not re-trigger if a recovery is already in progress.
- 			if (m_stream_corruption_detected)
- 				return;
+@@ -2808,6 +3151,10 @@ RESULT eDVBServicePlay::startTimeshift()
+ 	m_record->setTargetFilename(m_timeshift_file);
+ 	m_record->enableAccessPoints(false); // no need for AP information during shift
  
- 			eWarning("[eDVBServicePlay] recordEvent eventStreamCorrupt, initiating recovery.");
- 			m_stream_corruption_detected = true;
++	// Precise Recovery System: the recorder reports corrupt TS buffers so
++	// playback can be held while the timeshift buffer refills.
++	m_record->connectEvent(sigc::mem_fun(*this, &eDVBServicePlay::recordEvent), m_con_record_event);
++
+ 	// If software descrambling is active, create a SEPARATE CSA session for timeshift
+ 	if (m_csa_session && m_csa_session->isActive())
+ 	{
+@@ -2840,11 +3187,35 @@ RESULT eDVBServicePlay::startTimeshift()
+ 	return 0;
+ }
+ 
++void eDVBServicePlay::recordEvent(int event) {
++	switch (event) {
++		case iDVBTSRecorder::eventWriteError:
++			eWarning("[eDVBServicePlay] recordEvent write error");
++			return;
++		case iDVBTSRecorder::eventStreamCorrupt: {
++			// Do not re-trigger if a recovery is already in progress.
++			if (m_stream_corruption_detected)
++				return;
++
++			eWarning("[eDVBServicePlay] recordEvent eventStreamCorrupt, initiating recovery.");
++			m_stream_corruption_detected = true;
 +			handleEofRecovery();
- 			return;
- 		}
- 		default:
-@@ -3043,6 +3388,10 @@ RESULT eDVBServicePlay::stopTimeshift(bool swToLive)
++			return;
++		}
++		default:
++			eDebug("[eDVBServicePlay] recordEvent unhandled record event %d", event);
++	}
++}
++
+ RESULT eDVBServicePlay::stopTimeshift(bool swToLive)
+ {
  	if (!m_timeshift_enabled)
  		return -1;
  
@@ -2287,10 +2193,10 @@ index d0f3ace..aa7f7d4 100644
 +	resetRecoveryState();
 +	m_timeshift_sync_enabled = false;
 +
- 	// IMPORTANT: Stop the timeshift recorder BEFORE switching to live!
- 	// Otherwise the SoftDecoder starts and allocates resources, then the old
- 	// recorder stop() removes PID filters from the same demux, killing the new thread.
-@@ -3357,6 +3706,9 @@ void eDVBServicePlay::switchToLive()
+ 	// IMPORTANT:
+ 	// When SoftDecoder is active during timeshift playback via CSA,
+ 	// the shutdown order is critical to avoid race conditions and
+@@ -3139,6 +3510,9 @@ void eDVBServicePlay::switchToLive()
  
  	eDebug("[eDVBServicePlay] SwitchToLive");
  
@@ -2301,7 +2207,7 @@ index d0f3ace..aa7f7d4 100644
  
  	m_is_paused = m_skipmode = m_fastforward = m_slowmotion = 0; /* not supported in live mode */
 diff --git a/lib/service/servicedvb.h b/lib/service/servicedvb.h
-index cd3ca08..0d89efa 100644
+index 020da9d..70719ff 100644
 --- a/lib/service/servicedvb.h
 +++ b/lib/service/servicedvb.h
 @@ -9,6 +9,7 @@
@@ -2312,7 +2218,7 @@ index cd3ca08..0d89efa 100644
  
  class eStaticServiceDVBInformation;
  class eStaticServiceDVBBouquetInformation;
-@@ -136,10 +137,10 @@ public:
+@@ -133,10 +134,10 @@ public:
  	RESULT setFastForward(int ratio);
  
  		// iSeekableService
@@ -2327,7 +2233,7 @@ index cd3ca08..0d89efa 100644
  	RESULT setTrickmode(int trick=0);
  	RESULT isCurrentlySeekable();
  
-@@ -173,15 +174,17 @@ public:
+@@ -170,15 +171,17 @@ public:
  	RESULT getSubservice(eServiceReference &subservice, unsigned int n);
  
  		// iTimeshiftService
@@ -2351,7 +2257,7 @@ index cd3ca08..0d89efa 100644
  
  		// iTapService
  	bool startTapToFD(int fd, const std::vector<int> &pids, int packetsize = 188);
-@@ -250,7 +253,7 @@ protected:
+@@ -237,7 +240,7 @@ protected:
  	void gotNewEvent(int error);
  
  	void serviceEvent(int event);
@@ -2359,22 +2265,21 @@ index cd3ca08..0d89efa 100644
 +	virtual void serviceEventTimeshift(int event);
  	sigc::signal<void(iPlayableService*,int)> m_event;
  
- 		/* fix tuxtxt for streams */
-@@ -382,7 +385,7 @@ protected:
+ 	bool m_is_stream;
+@@ -335,6 +338,9 @@ protected:
+ 
  	virtual ePtr<iTsSource> createTsSource(eServiceReferenceDVB &ref, int packetsize = 188);
  
- 	ePtr<eConnection> m_con_record_event;
--	void recordEvent(int event);
++	ePtr<eConnection> m_con_record_event;
 +	virtual void recordEvent(int event);
- 
++
  	// Software descrambling
  	virtual void setupSpeculativeDescrambling();
-@@ -397,8 +400,33 @@ protected:
- 
- 	// Audio cache helper
+ 	void onSessionActivated(bool active);
+@@ -350,6 +356,33 @@ protected:
  	void updateAudioCache(int apid, int apidtype);
--private:
--	bool m_stream_corruption_detected;
+ 	bool csa_is_auto() { return eConfigManager::getConfigIntValue("config.misc.softcam_softcsa", 0) == 2; }
+ 	bool csa_from_whitelist() { return eConfigManager::getConfigIntValue("config.misc.softcam_softcsa", 0) == 1 && eConfigManager::getConfigBoolValue("config.misc.softcam_use_softcsa", false); };
 +
 +	// -- START: Precise Recovery System --
 +	// Handles stream corruption during timeshift: playback is paused when the
