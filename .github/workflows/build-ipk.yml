@@ -298,6 +298,10 @@ jobs:
           # Drop dangling .bbappends (scarthgap-era versioned appends with no wrynose base recipe)
           # so they don't cause parse halts. Then auto-mask any remaining unparseable recipes.
           python3 "$GITHUB_WORKSPACE/builder/scripts/drop-dangling-bbappend.py" "$PWD/.." || exit 1
+          # Never mask recipes enigma2 depends on; provide local overrides instead.
+          for dep in libudfread; do
+            grep -q "^BBMASK.*${dep}" "$BD/conf/local.conf" && sed -i "/BBMASK.*${dep}/d" "$BD/conf/local.conf" || true
+          done
           bash "$GITHUB_WORKSPACE/builder/scripts/parse-automask.sh" "$PWD/.." || exit 1
           bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err || { tail -n 120 /tmp/bb-e.err; exit 1; }
           grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
