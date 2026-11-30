@@ -166,6 +166,10 @@ jobs:
                   # Wrynose: S=${WORKDIR} unsupported; UNPACKDIR defaults to WORKDIR for non-local SRC_URI.
                   st = re.sub(r'^S\s*=\s*"\$\{WORKDIR\}"\s*$', 'S = "${UNPACKDIR}"', st, flags=re.M)
                   st = re.sub(r"^S\s*=\s*'\$\{WORKDIR\}'\s*$", "S = '${UNPACKDIR}'", st, flags=re.M)
+                  # Wrynose packagegroup sanity: init manager must be in DISTRO_FEATURES.
+                  if 'VIRTUAL-RUNTIME_init_manager' in st and 'DISTRO_FEATURES' in st:
+                      if 'sysvinit' in st and 'DISTRO_FEATURES' in st and re.search(r'DISTRO_FEATURES[^\n]*\?=', st) and 'sysvinit' not in re.search(r'DISTRO_FEATURES[^\n]*\?=[^\n]*', st).group(0):
+                          st = re.sub(r'(DISTRO_FEATURES\s*\?=\s*")', r'\1sysvinit ', st, count=1)
                   if st != orig:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
