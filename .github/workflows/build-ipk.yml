@@ -166,13 +166,34 @@ jobs:
                   # Wrynose: S=${WORKDIR} unsupported; UNPACKDIR defaults to WORKDIR for non-local SRC_URI.
                   st = re.sub(r'^S\s*=\s*"\$\{WORKDIR\}"\s*$', 'S = "${UNPACKDIR}"', st, flags=re.M)
                   st = re.sub(r"^S\s*=\s*'\$\{WORKDIR\}'\s*$", "S = '${UNPACKDIR}'", st, flags=re.M)
-                  # Wrynose packagegroup sanity: init manager must be in DISTRO_FEATURES.
-                  if 'VIRTUAL-RUNTIME_init_manager' in st and 'DISTRO_FEATURES' in st:
-                      if 'sysvinit' in st and 'DISTRO_FEATURES' in st and re.search(r'DISTRO_FEATURES[^\n]*\?=', st) and 'sysvinit' not in re.search(r'DISTRO_FEATURES[^\n]*\?=[^\n]*', st).group(0):
-                          st = re.sub(r'(DISTRO_FEATURES\s*\?=\s*")', r'\1sysvinit ', st, count=1)
                   if st != orig:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
+          # Wrynose packagegroup sanity: init manager must be present in DISTRO_FEATURES.
+          for dname in ['meta-openpli/conf/distro/openpli-common.conf', 'meta-openpli/conf/distro/openpli.conf']:
+              dp = pathlib.Path(dname)
+              if not dp.exists():
+                  continue
+              ds = dp.read_text(errors='ignore')
+              orig = ds
+              initm = None
+              m = re.search(r'VIRTUAL-RUNTIME_init_manager\s*=\s*"([^"]+)"', ds)
+              if m:
+                  initm = m.group(1).strip()
+              if not initm:
+                  # look in sibling distro confs
+                  for sib in pathlib.Path('meta-openpli/conf/distro').glob('*.conf'):
+                      ss = sib.read_text(errors='ignore')
+                      mm = re.search(r'VIRTUAL-RUNTIME_init_manager\s*=\s*"([^"]+)"', ss)
+                      if mm:
+                          initm = mm.group(1).strip(); break
+              if initm in ('sysvinit', 'systemd'):
+                  dm = re.search(r'(DISTRO_FEATURES\s*\??=\s*")([^"]*)(")', ds)
+                  if dm and initm not in dm.group(2).split():
+                      ds = ds[:dm.start(2)] + initm + ' ' + dm.group(2) + ds[dm.end(2):]
+                      print(dp, f'added {initm} to DISTRO_FEATURES')
+              if ds != orig:
+                  dp.write_text(ds)
           PY
 
       - name: Inject local patch + bbappends
