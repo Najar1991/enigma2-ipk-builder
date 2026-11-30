@@ -32,7 +32,7 @@ on:
 
 env:
   OECORE_REF: wrynose
-  BITBAKE_REF: '2.18'
+  BITBAKE_REF: '2.20'
   META_OE_REF: wrynose
   OPENPLI_CORE_REF: scarthgap
   OPENPLI_CORE_SHA: 6532db69c52c019169a5488bfd5fcd67815655f7
@@ -252,7 +252,7 @@ jobs:
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
           # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
           BD="$BD" python3 - <<'PY'
-          import os, pathlib
+          import os, pathlib, re
           bbl = pathlib.Path(os.environ["BD"]) / "conf" / "bblayers.conf"
           st = bbl.read_text()
           keep = ('meta-local', 'meta-openembedded/meta-oe', 'meta-openembedded/meta-filesystems',
@@ -260,17 +260,16 @@ jobs:
                   'meta-openembedded/meta-python', 'meta-openembedded/meta-webserver',
                   'meta-openembedded/meta-initramfs', 'openembedded-core/meta', 'meta-openpli',
                   'meta-qt5', 'meta-lts-mixins', 'meta-clang', 'meta-maxytec')
-          out=[]
-          for line in st.splitlines():
-              sl=line.strip()
-              if sl.startswith('${TOPDIR}/../') or '/meta-' in sl or '/openembedded-core/meta' in sl:
-                  if any(k in sl for k in keep):
-                      out.append(line)
-                  else:
-                      print('dropping', sl)
-              else:
-                  out.append(line)
-          bbl.write_text('\n'.join(out)+'\n')
+          m = re.search(r'^BBLAYERS\s*=\s*"([^"]*)"', st, flags=re.M)
+          if m:
+              paths = m.group(1).split()
+              kept = [x for x in paths if any(k in x for k in keep)]
+              dropped = [x for x in paths if x not in kept]
+              for d in dropped:
+                  print('dropping', d)
+              st = st[:m.start(1)] + ' '.join(kept) + st[m.end(1):]
+              bbl.write_text(st)
+              print('BBLAYERS now', len(kept), 'layers')
           PY
           tail -n 60 "$BD/conf/bblayers.conf"
           tail -n 30 "$BD/conf/local.conf"
