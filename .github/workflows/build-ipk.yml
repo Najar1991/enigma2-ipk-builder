@@ -404,8 +404,11 @@ jobs:
           set -e
           BB=openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
           DD=openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
-          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
-          sed -i "s|^SRCREV = .*|SRCREV = \"${{ inputs.libdreamdvd_srcrev }}\"|" "$DD"
+          # Override-qualified assignments are required here: reporefs.conf sets
+          # SRCREV:pn-* ??= "${AUTOREV}", and an override match beats a plain
+          # SRCREV = line (which is why run 46766948953 resolved to AUTOINC).
+          sed -i "s|^SRCREV:pn-enigma2 = .*|SRCREV:pn-enigma2 = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
+          sed -i "s|^SRCREV:pn-libdreamdvd = .*|SRCREV:pn-libdreamdvd = \"${{ inputs.libdreamdvd_srcrev }}\"|" "$DD"
           if [ "${{ inputs.skip_patch }}" = "true" ]; then
             sed -i '/ram-timeshift-prs.patch/d' "$BB"
           fi

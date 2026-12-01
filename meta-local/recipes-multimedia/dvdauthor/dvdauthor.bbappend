@@ -22,7 +22,8 @@
 # Resulting package version: 0.7.2-git416+fe8fe350+fe8fe3578f-r0
 # which is byte-identical to the feed's dvdauthor entry.
 
-SRCREV = "fe8fe3578f95f34889e7ed17591d02dceb4f42ed"
+# Override-qualified: reporefs.conf has SRCREV:pn-dvdauthor ??= "${AUTOREV}".
+SRCREV:pn-dvdauthor = "fe8fe3578f95f34889e7ed17591d02dceb4f42ed"
 
 # Do not let gittag compute the version; use the feed's exact value.
 PKGV = "0.7.2-git416+fe8fe350+fe8fe3578f"
