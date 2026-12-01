@@ -311,8 +311,13 @@ jobs:
              openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
           cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
-          cp builder/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
-             openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
+          # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
+          # generically so newly added pins cannot be silently omitted.
+          if [ -d builder/meta-local/recipes-multimedia ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-multimedia
+            cp -a builder/meta-local/recipes-multimedia/. \
+                  openpli-oe-core/meta-local/recipes-multimedia/
+          fi
           # Keep optional local zlib/base-files/helpers/recipe providers if present
           if [ -d builder/meta-local/recipes-core ]; then
             mkdir -p openpli-oe-core/meta-local/recipes-core
@@ -326,6 +331,18 @@ jobs:
             cp builder/meta-local/fix-base-files.py openpli-oe-core/meta-local/fix-base-files.py
           fi
           find openpli-oe-core/meta-local -maxdepth 6 -type f | sort
+
+          # Verify the critical pins actually landed in the build tree.
+          for f in \
+            meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend \
+            meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
+            meta-local/recipes-support/libudfread/libudfread_git.bb \
+            meta-local/recipes-openpli/enigma2/enigma2.bbappend
+          do
+            test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
+          done
+          echo '--- dvdauthor pin in build tree ---'
+          cat openpli-oe-core/meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend
 
       - name: Apply requested SRCREVs / control-run toggle
         run: |
@@ -419,12 +436,15 @@ jobs:
           # leaving "Nothing RPROVIDES". Fail early with a clear message instead
           # of a confusing RDEPENDS error later.
           echo '--- checking critical providers ---'
+          # NOTE: we are already inside $BD here, so use relative conf/ paths.
           for prov in dvdauthor libudfread libdreamdvd; do
             if bitbake -e "$prov" >/dev/null 2>&1; then
               echo "provider OK: $prov"
             else
               echo "::error::no usable provider for '$prov' (recipe masked or unparseable)"
-              grep -n "$prov" "$BD/conf/local.conf" || true
+              echo "--- BBMASK entries mentioning $prov ---"
+              grep -n "$prov" conf/local.conf || echo "(not masked)"
+              echo "--- bitbake -e $prov ---"
               bitbake -e "$prov" 2>&1 | tail -n 30 || true
               exit 1
             fi
