@@ -208,6 +208,61 @@ jobs:
                   print(target, 'fallback added sysvinit to DISTRO_FEATURES')
           PY
 
+      - name: Fix rust-source UNPACKDIR collision for bitbake 2.20 (wrynose)
+        run: |
+          set -e
+          cd openpli-oe-core
+          RI=meta-lts-mixins/recipes-devtools/rust/rust-source.inc
+          RB=meta-lts-mixins/recipes-devtools/rust/rust-source_1.98.1.bb
+          test -f "$RI" || { echo "::error::$RI not found"; exit 1; }
+          echo '--- BEFORE ---'
+          grep -n 'UNPACKDIR\|^WORKDIR' "$RI" "$RB" || true
+
+          # bitbake 2.20 insane.bbclass fatals if UNPACKDIR == WORKDIR.
+          # rust-source.inc sets UNPACKDIR to the work-shared path and
+          # rust-source_1.98.1.bb sets WORKDIR to that identical path, so the
+          # recipe is unparseable, gets auto-masked, and enigma2 then reports
+          # "Nothing PROVIDES 'rust-source-1.98.1'".
+          # Fix: move ONLY the unpack location one level deeper. RUSTSRC and
+          # S are derived from UNPACKDIR so they stay consistent, and the
+          # source tree remains under the same work-shared directory.
+          python3 - "$RI" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          old = 'UNPACKDIR = "${TMPDIR}/work-shared/rust-source-${PV}-${PR}"'
+          new = 'UNPACKDIR = "${TMPDIR}/work-shared/rust-source-${PV}-${PR}/sources"'
+          if new in s:
+              print('rust-source UNPACKDIR: already patched')
+          elif old in s:
+              p.write_text(s.replace(old, new, 1))
+              print('rust-source UNPACKDIR: applied')
+          else:
+              sys.exit('ERROR: rust-source UNPACKDIR anchor not found - upstream changed')
+          # Hard verification.
+          final = p.read_text()
+          if old in final:
+              sys.exit('ERROR: old UNPACKDIR still present')
+          if '/sources"' not in final:
+              sys.exit('ERROR: UNPACKDIR patch marker missing')
+          print('rust-source UNPACKDIR verified')
+          PY
+
+          echo '--- AFTER ---'
+          grep -n 'UNPACKDIR\|^WORKDIR' "$RI" "$RB" || true
+          python3 - <<'PY'
+          import pathlib
+          ri = pathlib.Path('meta-lts-mixins/recipes-devtools/rust/rust-source.inc').read_text()
+          rb = pathlib.Path('meta-lts-mixins/recipes-devtools/rust/rust-source_1.98.1.bb').read_text()
+          up = [l for l in ri.splitlines() if l.startswith('UNPACKDIR =')][0].split('=',1)[1].strip().strip('"')
+          wd = [l for l in rb.splitlines() if l.startswith('WORKDIR =')][0].split('=',1)[1].strip().strip('"')
+          print('UNPACKDIR =', up)
+          print('WORKDIR   =', wd)
+          if up == wd:
+              raise SystemExit('ERROR: UNPACKDIR still equals WORKDIR')
+          print('rust-source path collision resolved')
+          PY
+
       - name: Fix gittag.bbclass for bitbake 2.20 (wrynose)
         run: |
           set -e
@@ -372,6 +427,14 @@ jobs:
           echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
           echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
+          # wrynose OE-core defaultsetup.conf has `INIT_MANAGER ??= "systemd"`,
+          # which requires init-manager-systemd.inc and appends "systemd" to
+          # DISTRO_FEATURES. OpenPLi is a sysvinit distro; having both makes
+          # systemd skip itself ("conflicting sysvinit") while eudev also skips
+          # ("conflicting systemd"), leaving no provider for 'systemd'/'udev'.
+          # local.conf is included BEFORE defaultsetup.conf, so a hard `=`
+          # here wins over the `??=` default and selects the sysvinit include.
+          echo 'INIT_MANAGER = "sysvinit"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
