@@ -426,8 +426,12 @@ jobs:
           # so they don't cause parse halts. Then auto-mask any remaining unparseable recipes.
           python3 "$GITHUB_WORKSPACE/builder/scripts/drop-dangling-bbappend.py" "$PWD/.." || exit 1
           # Never mask recipes enigma2 depends on; they must stay buildable.
+          # NOTE: already inside $BD, so use relative conf/local.conf.
           for dep in libudfread dvdauthor libdreamdvd; do
-            grep -q "^BBMASK.*${dep}" "$BD/conf/local.conf" && sed -i "/BBMASK.*${dep}/d" "$BD/conf/local.conf" || true
+            if grep -q "^BBMASK.*${dep}" conf/local.conf; then
+              sed -i "/BBMASK.*${dep}/d" conf/local.conf
+              echo "unmasked $dep"
+            fi
           done
           bash "$GITHUB_WORKSPACE/builder/scripts/parse-automask.sh" "$PWD/.." || exit 1
 
@@ -435,22 +439,31 @@ jobs:
           # failure happened because the recipe got auto-masked as unparseable,
           # leaving "Nothing RPROVIDES". Fail early with a clear message instead
           # of a confusing RDEPENDS error later.
-          echo '--- checking critical providers ---'
+          echo '--- checking critical providers (informational) ---'
           # NOTE: we are already inside $BD here, so use relative conf/ paths.
+          # This is informational only: a per-recipe `bitbake -e` is stricter
+          # than the real gate and must not abort the run before the actual
+          # enigma2 graph is tested below.
           for prov in dvdauthor libudfread libdreamdvd; do
-            if bitbake -e "$prov" >/dev/null 2>&1; then
+            if bitbake -e "$prov" >"/tmp/bb-${prov}.txt" 2>&1; then
               echo "provider OK: $prov"
             else
-              echo "::error::no usable provider for '$prov' (recipe masked or unparseable)"
+              echo "::warning::bitbake -e $prov failed (see diagnostics below)"
               echo "--- BBMASK entries mentioning $prov ---"
               grep -n "$prov" conf/local.conf || echo "(not masked)"
-              echo "--- bitbake -e $prov ---"
-              bitbake -e "$prov" 2>&1 | tail -n 30 || true
-              exit 1
+              echo "--- ERROR lines for $prov ---"
+              grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" "/tmp/bb-${prov}.txt" | head -n 40 || echo "(none captured)"
             fi
           done
 
-          bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err || { tail -n 120 /tmp/bb-e.err; exit 1; }
+          if ! bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err; then
+            echo "::error::bitbake -e enigma2 failed"
+            echo '--- ERROR lines ---'
+            grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" /tmp/bb-e.err | head -n 60 || true
+            echo '--- tail ---'
+            tail -n 200 /tmp/bb-e.err
+            exit 1
+          fi
           grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
           SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2)
           URI=$(grep -m1 '^SRC_URI=' /tmp/bb-e.txt | cut -d'"' -f2)
