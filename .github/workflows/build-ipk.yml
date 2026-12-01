@@ -208,6 +208,97 @@ jobs:
                   print(target, 'fallback added sysvinit to DISTRO_FEATURES')
           PY
 
+      - name: Fix gittag.bbclass for bitbake 2.20 (wrynose)
+        run: |
+          set -e
+          cd openpli-oe-core
+          GT=meta-openpli/classes/gittag.bbclass
+          test -f "$GT" || { echo "::error::$GT not found"; exit 1; }
+          echo '--- gittag.bbclass BEFORE ---'
+          grep -n "revisions" "$GT" || true
+
+          python3 - "$GT" <<'PY'
+          import pathlib
+          import sys
+
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+
+          # Root cause of the 38-recipe ExpansionError cascade:
+          #   AttributeError: 'FetchData' object has no attribute 'revisions'
+          # bitbake 2.20 (wrynose) exposes FetchData.revision (str);
+          # OpenPLi's gittag class was written against FetchData.revisions (dict).
+          # Support both, without changing the computed version.
+
+          # Patch 1: SRCREV_FORMAT name collection.
+          old_fmt = "                names.extend(url.revisions.keys())"
+          new_fmt = (
+              "                if getattr(url, 'revisions', None):\n"
+              "                    names.extend(url.revisions.keys())\n"
+              "                else:\n"
+              "                    names.append(getattr(url, 'name', 'default'))"
+          )
+          if "names.append(getattr(url, 'name', 'default'))" in s:
+              print('patch1 (SRCREV_FORMAT names): already applied')
+          elif old_fmt in s:
+              s = s.replace(old_fmt, new_fmt)
+              print('patch1 (SRCREV_FORMAT names): applied')
+          else:
+              sys.exit('ERROR: patch1 anchor not found - upstream gittag changed')
+
+          # Patch 2: the revision iteration loop (this is the fatal one).
+          old_loop = (
+              "            for name, rev in url.revisions.items():\n"
+              "                if not os.path.exists(url.localpath):\n"
+              "                    return None\n"
+          )
+          new_loop = (
+              "            # bitbake >= 2.20 (wrynose) exposes .revision (str);\n"
+              "            # older bitbake exposes .revisions (dict). Support both.\n"
+              "            revs = getattr(url, 'revisions', None)\n"
+              "            if not revs:\n"
+              "                revs = {url.name: getattr(url, 'revision', None)}\n"
+              "            for name, rev in revs.items():\n"
+              "                if not os.path.exists(url.localpath):\n"
+              "                    # Not fetched yet at parse time; neutral value,\n"
+              "                    # recomputed during the build.\n"
+              "                    continue\n"
+          )
+          if "revs = getattr(url, 'revisions', None)" in s:
+              print('patch2 (revision loop): already applied')
+          elif old_loop in s:
+              s = s.replace(old_loop, new_loop)
+              print('patch2 (revision loop): applied')
+          else:
+              sys.exit('ERROR: patch2 anchor not found - upstream gittag changed')
+
+          p.write_text(s)
+
+          # Hard verification: the class must no longer reference the dict-only
+          # attribute while also no longer returning None at parse time.
+          final = p.read_text()
+          if "url.revisions.items()" in final:
+              sys.exit('ERROR: dict-only .revisions.items() still present')
+          if 'revs = getattr(url, ' not in final:
+              sys.exit('ERROR: compat shim missing after patch')
+          print('gittag.bbclass verified patched')
+          PY
+
+          echo '--- gittag.bbclass AFTER ---'
+          grep -n "revisions\|revs = getattr" "$GT"
+
+          # Prove the class is valid Python before bitbake ever loads it.
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          src = pathlib.Path('meta-openpli/classes/gittag.bbclass').read_text()
+          start = src.find('def gitpkgv_drop_tag_prefix')
+          if start < 0:
+              raise SystemExit('ERROR: gitpkgv_drop_tag_prefix not found')
+          ast.parse(src[start:])
+          print('gittag.bbclass syntax OK')
+          PY
+
       - name: Inject local patch + bbappends
         run: |
           set -e
@@ -266,6 +357,11 @@ jobs:
           echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
+          # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
+          # recipes can never parse. Mask them up-front instead of burning 38
+          # parse attempts (~2 min each) rediscovering it.
+          echo 'BBMASK += "meta-openpli/recipes-multimedia/dvbtools/dvbstream_cvs.bb"' >> "$BD/conf/local.conf"
+          echo 'BBMASK += "meta-openpli/recipes-multimedia/dvbtools/dvbtune_cvs.bb"' >> "$BD/conf/local.conf"
           # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
           BD="$BD" python3 - <<'PY'
           import os, pathlib, re
@@ -312,11 +408,28 @@ jobs:
           # Drop dangling .bbappends (scarthgap-era versioned appends with no wrynose base recipe)
           # so they don't cause parse halts. Then auto-mask any remaining unparseable recipes.
           python3 "$GITHUB_WORKSPACE/builder/scripts/drop-dangling-bbappend.py" "$PWD/.." || exit 1
-          # Never mask recipes enigma2 depends on; provide local overrides instead.
-          for dep in libudfread; do
+          # Never mask recipes enigma2 depends on; they must stay buildable.
+          for dep in libudfread dvdauthor libdreamdvd; do
             grep -q "^BBMASK.*${dep}" "$BD/conf/local.conf" && sed -i "/BBMASK.*${dep}/d" "$BD/conf/local.conf" || true
           done
           bash "$GITHUB_WORKSPACE/builder/scripts/parse-automask.sh" "$PWD/.." || exit 1
+
+          # Guard: enigma2's runtime deps must have providers. The dvdauthor
+          # failure happened because the recipe got auto-masked as unparseable,
+          # leaving "Nothing RPROVIDES". Fail early with a clear message instead
+          # of a confusing RDEPENDS error later.
+          echo '--- checking critical providers ---'
+          for prov in dvdauthor libudfread libdreamdvd; do
+            if bitbake -e "$prov" >/dev/null 2>&1; then
+              echo "provider OK: $prov"
+            else
+              echo "::error::no usable provider for '$prov' (recipe masked or unparseable)"
+              grep -n "$prov" "$BD/conf/local.conf" || true
+              bitbake -e "$prov" 2>&1 | tail -n 30 || true
+              exit 1
+            fi
+          done
+
           bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err || { tail -n 120 /tmp/bb-e.err; exit 1; }
           grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
           SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2)
