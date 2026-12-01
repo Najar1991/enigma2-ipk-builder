@@ -212,15 +212,19 @@ jobs:
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
           cp builder/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
              openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
-          # Keep optional local zlib/base-files helpers if present
+          # Keep optional local zlib/base-files/helpers/recipe providers if present
           if [ -d builder/meta-local/recipes-core ]; then
             mkdir -p openpli-oe-core/meta-local/recipes-core
             cp -a builder/meta-local/recipes-core/. openpli-oe-core/meta-local/recipes-core/
           fi
+          if [ -d builder/meta-local/recipes-support ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-support
+            cp -a builder/meta-local/recipes-support/. openpli-oe-core/meta-local/recipes-support/
+          fi
           if [ -f builder/meta-local/fix-base-files.py ]; then
             cp builder/meta-local/fix-base-files.py openpli-oe-core/meta-local/fix-base-files.py
           fi
-          find openpli-oe-core/meta-local -maxdepth 5 -type f | sort
+          find openpli-oe-core/meta-local -maxdepth 6 -type f | sort
 
       - name: Apply requested SRCREVs / control-run toggle
         run: |
