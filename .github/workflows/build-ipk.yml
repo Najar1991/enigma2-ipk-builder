@@ -173,9 +173,24 @@ jobs:
                   st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
                   st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
                   st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
-                  # Wrynose: S=${WORKDIR} unsupported; UNPACKDIR defaults to WORKDIR for non-local SRC_URI.
-                  st = re.sub(r'^S\s*=\s*"\$\{WORKDIR\}"\s*$', 'S = "${UNPACKDIR}"', st, flags=re.M)
-                  st = re.sub(r"^S\s*=\s*'\$\{WORKDIR\}'\s*$", "S = '${UNPACKDIR}'", st, flags=re.M)
+                  # Wrynose: bitbake 2.20 sanity checks reject any S containing
+                  # ${WORKDIR}. Two cases (insane.bbclass:1443-1449):
+                  #   S = "${WORKDIR}/git"  -> must be REMOVED (bitbake.conf now
+                  #                            sets S correctly by default)
+                  #   S = "${WORKDIR}/foo"  -> replace WORKDIR with UNPACKDIR
+                  # The old regex only matched exact `S = "${WORKDIR}"`, missing
+                  # the 237 `S = "${WORKDIR}/..."` recipes (glib-2.0-native died
+                  # at do_unpack in run 46783720834).
+                  st = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
+                              '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+                  st = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
+                              '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+                  st = re.sub(r'^(\s*[SB]\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\})',
+                              lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
+                              st, flags=re.M)
+                  st = re.sub(r"^(\s*[SB]\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\})",
+                              lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
+                              st, flags=re.M)
                   if st != orig:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
