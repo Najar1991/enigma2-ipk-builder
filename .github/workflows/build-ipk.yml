@@ -555,7 +555,9 @@ jobs:
           # the most recent cache and the toolchain is never rebuilt.
           key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
           restore-keys: |
+            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-
+            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-
 
