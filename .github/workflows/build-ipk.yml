@@ -438,6 +438,19 @@ jobs:
           # local.conf is included BEFORE defaultsetup.conf, so a hard `=`
           # here wins over the `??=` default and selects the sysvinit include.
           echo 'INIT_MANAGER = "sysvinit"' >> "$BD/conf/local.conf"
+          # gcc's own configure conftests fail with -Werror=format-security
+          # (that's why OE sets SECURITY_STRINGFORMAT:pn-gcc = ""). But the
+          # bootstrap toolchain recipes use different PNs (gcc-cross-arm,
+          # libgcc-initial), so they don't inherit that exception and fail at
+          # "cannot compute suffix of object files: cannot compile".
+          # Apply the same exception to every gcc recipe PN.
+          cat >> "$BD/conf/local.conf" <<'EOF'
+          SECURITY_STRINGFORMAT:pn-gcc-cross = ""
+          SECURITY_STRINGFORMAT:pn-gcc-cross-arm = ""
+          SECURITY_STRINGFORMAT:pn-libgcc = ""
+          SECURITY_STRINGFORMAT:pn-libgcc-initial = ""
+          SECURITY_STRINGFORMAT:pn-gcc-runtime = ""
+          EOF
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
@@ -476,7 +489,10 @@ jobs:
           path: |
             openpli-oe-core/sstate-cache
             openpli-oe-core/downloads
-          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-${{ github.sha }}
+          # Key on the actual build inputs, NOT github.sha. The previous key
+          # used github.sha, so every workflow-fix commit invalidated the
+          # toolchain cache and rebuilt gcc-cross from scratch (~10+ min/run).
+          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1
           restore-keys: |
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-
@@ -551,7 +567,23 @@ jobs:
           source "$BD/env.source"
           cd "$BD"
           du -sh sstate-cache 2>/dev/null || true
-          time bitbake enigma2
+          if time bitbake enigma2; then
+            echo "BUILD OK"
+          else
+            rc=$?
+            echo "::error::bitbake enigma2 failed (rc=$rc)"
+            # Dump the real compiler error from config.log - the console tail
+            # only shows "cannot compute suffix of object files", not the cause.
+            echo '=== failed task config.log files ==='
+            find tmp/work -path '*temp/log.do_configure*' -newermt '-2 hours' -print 2>/dev/null | head -20 || true
+            for f in $(find tmp/work -name config.log -newermt '-2 hours' 2>/dev/null | head -10); do
+              echo "--- $f ---"
+              grep -nE 'error:|cannot find|No such file|fatal error|cc1|ld:|collect2|undefined reference' "$f" | tail -30 || true
+              echo "--- tail of $f ---"
+              tail -n 40 "$f" || true
+            done
+            exit "$rc"
+          fi
 
       - name: Collect ipk
         if: always()
