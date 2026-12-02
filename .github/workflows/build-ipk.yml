@@ -438,19 +438,21 @@ jobs:
           # local.conf is included BEFORE defaultsetup.conf, so a hard `=`
           # here wins over the `??=` default and selects the sysvinit include.
           echo 'INIT_MANAGER = "sysvinit"' >> "$BD/conf/local.conf"
-          # gcc's own configure conftests fail with -Werror=format-security
-          # (that's why OE sets SECURITY_STRINGFORMAT:pn-gcc = ""). But the
-          # bootstrap toolchain recipes use different PNs (gcc-cross-arm,
-          # libgcc-initial), so they don't inherit that exception and fail at
+          # OpenPLi's openpli-common.conf sets
+          #   FULL_OPTIMIZATION = "-Os -pipe ${DEBUG_FLAGS}"
+          # but DEBUG_FLAGS is defined in OpenPLi's own oe-core, which we
+          # overrode with wrynose. It therefore stays literal and gets passed
+          # to gcc as "${DEBUG_FLAGS}", which the compiler treats as a linker
+          # input file -> every autoconf conftest fails with
           # "cannot compute suffix of object files: cannot compile".
-          # Apply the same exception to every gcc recipe PN.
-          cat >> "$BD/conf/local.conf" <<'EOF'
-          SECURITY_STRINGFORMAT:pn-gcc-cross = ""
-          SECURITY_STRINGFORMAT:pn-gcc-cross-arm = ""
-          SECURITY_STRINGFORMAT:pn-libgcc = ""
-          SECURITY_STRINGFORMAT:pn-libgcc-initial = ""
-          SECURITY_STRINGFORMAT:pn-gcc-runtime = ""
-          EOF
+          # Define it to the standard empty value (no debug flags).
+          echo 'DEBUG_FLAGS = ""' >> "$BD/conf/local.conf"
+          # Same hybrid issue for other variables OpenPLi expects its own
+          # oe-core to define. Without these, literal ${VAR} strings leak
+          # into DISTRO_FEATURES and CACHE/DEPLOY_DIR paths.
+          echo 'DISTRO_FEATURES_LIBC = ""' >> "$BD/conf/local.conf"
+          echo 'LIBC = "glibc"' >> "$BD/conf/local.conf"
+          echo 'IMAGE_BASENAME = "openpli-image"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
