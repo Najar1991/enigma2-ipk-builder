@@ -107,15 +107,27 @@ jobs:
           # OE-core wrynose (Python 3.14.10 / glibc 2.43) - matches target OpenPLi Wrynose image ABI.
           fetch_checkout() {
             local repo="$1" ref="$2" fallback="${3:-}"
+            local ok=0
             for attempt in 1 2 3; do
-              if git -C "$repo" fetch --depth 1 origin "$ref"; then break; fi
-              if [ -n "$fallback" ] && git -C "$repo" fetch --depth 1 origin "$fallback"; then ref="$fallback"; break; fi
-              echo "::warning::fetch $repo $ref failed (attempt $attempt), retrying..."
+              # Fetch AND checkout inside the retry. Previously the loop
+              # fetched, broke on success, then did a SECOND unconditional
+              # fetch -- that redundant fetch hit "shallow file has changed
+              # since we read it" (run 46834010281, step 8).
+              if git -C "$repo" fetch --depth 1 origin "$ref" && \
+                 git -C "$repo" checkout -B "$ref" FETCH_HEAD; then
+                ok=1; break
+              fi
+              if [ -n "$fallback" ] && \
+                 git -C "$repo" fetch --depth 1 origin "$fallback" && \
+                 git -C "$repo" checkout -B "$fallback" FETCH_HEAD; then
+                ok=1; break
+              fi
+              echo "::warning::fetch/checkout $repo $ref failed (attempt $attempt), retrying..."
               sleep 5
-              git -C "$repo" fsck --no-reflogs || true
+              # Clear any stale shallow-file lock left by an interrupted fetch.
+              rm -f "$repo/.git/shallow.lock" 2>/dev/null || true
             done
-            git -C "$repo" fetch --depth 1 origin "$ref"
-            git -C "$repo" checkout -B "$ref" FETCH_HEAD
+            [ "$ok" -eq 1 ] || { echo "::error::could not checkout $repo $ref"; exit 1; }
           }
 
           fetch_checkout openembedded-core "${OECORE_REF}"
