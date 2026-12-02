@@ -506,6 +506,11 @@ jobs:
           # (glib-2.0-native do_populate_sysroot failed in run 46839863182).
           # We ship no debug packages, so disable debug splitting entirely.
           echo 'INHIBIT_PACKAGE_DEBUG_SPLIT = "1"' >> "$BD/conf/local.conf"
+          # meta-openpli ships python3-scikit-build-core 0.11.0 but wrynose's
+          # python3-pybind11 3.0.1 needs >= 0.11.2 ("scikit-build-core version
+          # 0.11.0 is too old"), so do_compile fails. meta-python (in BBLAYERS)
+          # provides 0.12.2 - force that newer version.
+          echo 'PREFERRED_VERSION_python3-scikit-build-core = "0.12.2"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
