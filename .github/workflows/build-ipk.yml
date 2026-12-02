@@ -511,6 +511,10 @@ jobs:
           # 0.11.0 is too old"), so do_compile fails. meta-python (in BBLAYERS)
           # provides 0.12.2 - force that newer version.
           echo 'PREFERRED_VERSION_python3-scikit-build-core = "0.12.2"' >> "$BD/conf/local.conf"
+          # For class-native builds the PN is python3-scikit-build-core-native,
+          # so bitbake's versionVariableMatch() needs the -native suffixed
+          # variable (see OE-core's PREFERRED_VERSION_rust-native pattern).
+          echo 'PREFERRED_VERSION_python3-scikit-build-core-native = "0.12.2"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
