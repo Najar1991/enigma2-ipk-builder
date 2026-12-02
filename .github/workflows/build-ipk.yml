@@ -515,6 +515,13 @@ jobs:
           # so bitbake's versionVariableMatch() needs the -native suffixed
           # variable (see OE-core's PREFERRED_VERSION_rust-native pattern).
           echo 'PREFERRED_VERSION_python3-scikit-build-core-native = "0.12.2"' >> "$BD/conf/local.conf"
+          # scikit-build-core 0.12.2 declares the Python 3.14 free-threading
+          # classifier "Programming Language :: Python :: Free Threading ::
+          # 4 - Resilient". meta-openpli's python3-packaging 24.2 rejects it
+          # ("Unknown classifier"), while OE-core's 26.0 knows it. Force 26.0
+          # for both target and native (bitbake needs the -native suffix).
+          echo 'PREFERRED_VERSION_python3-packaging = "26.0"' >> "$BD/conf/local.conf"
+          echo 'PREFERRED_VERSION_python3-packaging-native = "26.0"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
