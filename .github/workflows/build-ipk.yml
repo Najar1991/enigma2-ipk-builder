@@ -46,9 +46,9 @@ jobs:
       - name: Free disk space
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 6144
-          temp-reserve-mb: 1024
-          swap-size-mb: 8192
+          root-reserve-mb: 1024
+          temp-reserve-mb: 512
+          swap-size-mb: 4096
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -499,6 +499,13 @@ jobs:
           echo 'DISTRO_FEATURES_LIBC = ""' >> "$BD/conf/local.conf"
           echo 'LIBC = "glibc"' >> "$BD/conf/local.conf"
           echo 'IMAGE_BASENAME = "openpli-image"' >> "$BD/conf/local.conf"
+          # OpenPLi's PACKAGE_DEBUG_SPLIT_STYLE = "debug-without-src" makes
+          # newer OE-core create gdb auto-load dirs with the full TMPDIR path
+          # embedded. bitbake 2.20 sstate rejects those with
+          # "sstate found a tmpdir path reference ... must be removed"
+          # (glib-2.0-native do_populate_sysroot failed in run 46839863182).
+          # We ship no debug packages, so disable debug splitting entirely.
+          echo 'INHIBIT_PACKAGE_DEBUG_SPLIT = "1"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
@@ -536,7 +543,10 @@ jobs:
         with:
           path: |
             openpli-oe-core/sstate-cache
-            openpli-oe-core/downloads
+          # Do NOT cache downloads/ — it is many GB of tarballs and caused
+          # the runner to run out of disk mid-build (40 MB left, tar failed).
+          # Sources are re-fetched from the network (fast); sstate-cache alone
+          # is enough to avoid rebuilding the toolchain.
           # Primary key includes github.run_id so every run SAVES a fresh cache
           # (actions/cache/save refuses to overwrite an existing key — with a
           # fixed -v1 key the cache froze after the first run and all newly
@@ -658,7 +668,8 @@ jobs:
         with:
           path: |
             openpli-oe-core/sstate-cache
-            openpli-oe-core/downloads
+          # downloads/ excluded (see restore step) - it is the main cause
+          # of the runner running out of disk when caching large trees.
           # actions/cache/restore outputs cache-primary-key = the key it
           # MATCHED (an old run_id), so saving under it fails with
           # "Unable to reserve cache" and the cache never grows. Compute a
