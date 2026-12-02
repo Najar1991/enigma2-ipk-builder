@@ -191,6 +191,25 @@ jobs:
                   st = re.sub(r"^(\s*[SB]\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\})",
                               lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
                               st, flags=re.M)
+                  # A recipe that sets UNPACKDIR = "${S}" becomes circular after
+                  # the S rewrite above (nodejs-oe-cache-native did: S became
+                  # ${UNPACKDIR}/sources and UNPACKDIR = ${S} -> ExpansionError).
+                  # Pin UNPACKDIR to its real location in that case.
+                  if 'UNPACKDIR = "${S}"' in st and re.search(r'^S\s*=.*\$\{UNPACKDIR\}', st, re.M):
+                      st = st.replace('UNPACKDIR = "${S}"', 'UNPACKDIR = "${WORKDIR}/sources"')
+                  # bitbake 2.20 unpacks file:// SRC_URI entries into UNPACKDIR,
+                  # not WORKDIR. OpenPLi recipes reference them as
+                  # ${WORKDIR}/<name> inside do_install/do_patch etc., so the
+                  # files are missing at build time (meson-native died with
+                  # "cannot stat meson-setup.py" in run 46787464430).
+                  # Collect every file:// basename this recipe declares, then
+                  # rewrite only ${WORKDIR}/<name> references for those exact
+                  # names (avoids touching ${WORKDIR}/build, ${WORKDIR}/git,
+                  # work-shared dirs, etc.). This also handles names with no
+                  # extension, e.g. meson-wrapper.
+                  local_names = set(re.findall(r'file://([A-Za-z0-9_.+-]+)', st))
+                  for nm in sorted(local_names, key=len, reverse=True):
+                      st = st.replace('${WORKDIR}/' + nm, '${UNPACKDIR}/' + nm)
                   if st != orig:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
