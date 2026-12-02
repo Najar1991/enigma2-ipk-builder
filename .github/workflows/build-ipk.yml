@@ -537,11 +537,15 @@ jobs:
           path: |
             openpli-oe-core/sstate-cache
             openpli-oe-core/downloads
-          # Key on the actual build inputs, NOT github.sha. The previous key
-          # used github.sha, so every workflow-fix commit invalidated the
-          # toolchain cache and rebuilt gcc-cross from scratch (~10+ min/run).
-          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1
+          # Primary key includes github.run_id so every run SAVES a fresh cache
+          # (actions/cache/save refuses to overwrite an existing key — with a
+          # fixed -v1 key the cache froze after the first run and all newly
+          # built tasks were lost; see runs 46783720834/46787464430).
+          # restore-keys deliberately have NO run_id/sha, so every run restores
+          # the most recent cache and the toolchain is never rebuilt.
+          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
           restore-keys: |
+            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-
             sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-
 
@@ -655,7 +659,13 @@ jobs:
           path: |
             openpli-oe-core/sstate-cache
             openpli-oe-core/downloads
-          key: ${{ steps.sstate.outputs.cache-primary-key }}
+          # actions/cache/restore outputs cache-primary-key = the key it
+          # MATCHED (an old run_id), so saving under it fails with
+          # "Unable to reserve cache" and the cache never grows. Compute a
+          # fresh key here from the current run so each run ADDS its newly
+          # built tasks while restore-keys above still pull in everything
+          # built by all previous runs.
+          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
 
       - name: Build report
         if: always()
