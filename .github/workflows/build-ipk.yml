@@ -225,6 +225,56 @@ jobs:
                   if st != orig:
                       f.write_text(st)
                       print(f, 'patched for wrynose compat')
+
+          # Same S rules for bbclasses. The recipe glob above only covers
+          # meta-*/recipes-*/**, so a class that sets S = "${WORKDIR}/git"
+          # stayed broken. meta-openpli/classes/git-project.bbclass line 1 is
+          # exactly that, and wrynose insane.bbclass:1446 hard-fails do_unpack
+          # on it - libdreamdvd (inherits git-project) died in run 47021471979.
+          # Only S is touched here: B = "${WORKDIR}/build" in classes such as
+          # cargo.bbclass is legitimate and is NOT a fatal condition.
+          for f in pathlib.Path('.').glob('meta-*/**/classes*/*.bbclass'):
+              if 'openembedded-core' in str(f):
+                  continue
+              try:
+                  st = f.read_text(errors='ignore')
+              except Exception:
+                  continue
+              orig = st
+              st = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
+                          '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+              st = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
+                          '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+              st = re.sub(r'^(\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\})',
+                          lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
+                          st, flags=re.M)
+              st = re.sub(r"^(\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\})",
+                          lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
+                          st, flags=re.M)
+              if st != orig:
+                  f.write_text(st)
+                  print(f, 'patched (class S) for wrynose compat')
+
+          # The recipe globs above only cover meta-*/recipes-*/**, which misses
+          # nested layers like meta-clang/dynamic-layers/meta-python/recipes-*.
+          # Two recipes there still carry the exact string wrynose fatals on
+          # (bcc_0.29.1.bb, bpftrace_0.20.1.bb). Strip ONLY that one fatal
+          # assignment; do NOT broaden the B rewrite to these layers, since
+          # B = "${WORKDIR}/build" is legitimate and building fine today.
+          for f in list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.bb')) + \
+                   list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.bbappend')) + \
+                   list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.inc')):
+              try:
+                  st = f.read_text(errors='ignore')
+              except Exception:
+                  continue
+              new = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
+                           '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+              new = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
+                           '# S git removed: bitbake.conf sets S correctly', new, flags=re.M)
+              if new != st:
+                  f.write_text(new)
+                  print(f, 'patched (nested S git) for wrynose compat')
           # Wrynose packagegroup sanity: init manager must be present in DISTRO_FEATURES.
           for dp in pathlib.Path('meta-openpli/conf/distro').glob('*.conf'):
               ds = dp.read_text(errors='ignore')
@@ -450,6 +500,18 @@ jobs:
           echo '--- dvdauthor pin in build tree ---'
           cat openpli-oe-core/meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend
 
+          # wrynose insane.bbclass fatals do_unpack when a recipe/class sets
+          # S = "${WORKDIR}/git". The compat step rewrites those, so none must
+          # survive anywhere in the meta layers (libdreamdvd died on this).
+          hits=$(grep -rn --include='*.bb' --include='*.bbclass' --include='*.inc' \
+                   '^[[:space:]]*S[[:space:]]*=[[:space:]]*"${WORKDIR}/git"' \
+                   openpli-oe-core/meta-* 2>/dev/null | grep -v openembedded-core || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo '::error::S = "${WORKDIR}/git" still present (wrynose do_unpack fatal)'
+            exit 1
+          fi
+          echo '--- class/recipe S compat: clean ---'
       - name: Apply requested SRCREVs / control-run toggle
         run: |
           set -e
