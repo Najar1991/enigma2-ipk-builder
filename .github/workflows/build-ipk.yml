@@ -681,6 +681,20 @@ jobs:
           # Drop dangling .bbappends (scarthgap-era versioned appends with no wrynose base recipe)
           # so they don't cause parse halts. Then auto-mask any remaining unparseable recipes.
           python3 "$GITHUB_WORKSPACE/builder/scripts/drop-dangling-bbappend.py" "$PWD/.." || exit 1
+          # These bbappends carry build-critical patches. The dropper used to
+          # index only meta-* recipes, so anything appending an openembedded-core
+          # recipe (glibc_2.%, busybox_1.3%, linux-libc-headers_6.%, ...) looked
+          # dangling and was deleted - which is how linux-libc-headers lost
+          # audio_video_ioctl.patch and libdreamdvd failed to compile with
+          # 'VIDEO_GET_FRAME_RATE' undeclared. Assert they survive.
+          for must in \
+            meta-openpli/recipes-kernel/linux-libc-headers/linux-libc-headers_6.%.bbappend \
+            meta-openpli/recipes-core/glibc/glibc_2.%.bbappend \
+            meta-openpli/recipes-core/busybox/busybox_1.3%.bbappend
+          do
+            test -f "../$must" || { echo "::error::bbappend wrongly dropped: $must"; exit 1; }
+          done
+          echo '--- critical bbappends present ---'
           # Never mask recipes enigma2 depends on; they must stay buildable.
           # NOTE: already inside $BD, so use relative conf/local.conf.
           for dep in libudfread dvdauthor libdreamdvd; do

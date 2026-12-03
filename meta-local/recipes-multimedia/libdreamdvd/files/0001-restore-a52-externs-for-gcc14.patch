@@ -1,0 +1,35 @@
+Restore the a52 extern declarations in a52dec.h.
+
+move-function-pointer-away-from-header.patch moved the liba52 function
+pointers from a52dec.h into a52_dec.c (to avoid multiple-definition link
+errors) but only put "extern a52_state_t * state;" back in the header.
+main.c still calls a52_init()/a52_free() while including only a52dec.h,
+so those calls have no visible declaration.
+
+GCC < 14 merely warned ("implicit declaration of function"). GCC 14+ makes
+implicit function declarations a hard error, so the build failed with:
+
+  ../sources/libdreamdvd-1.0+git/main.c:828:25: error: implicit declaration
+  of function 'a52_init' [-Wimplicit-function-declaration]
+  ../sources/libdreamdvd-1.0+git/main.c:2730:17: error: implicit declaration
+  of function 'a52_free' [-Wimplicit-function-declaration]
+
+Declaring them extern in the header keeps the single definition in
+a52_dec.c while giving main.c the prototypes it needs.
+
+--- a/a52dec.h
++++ b/a52dec.h
+@@ -50,6 +50,13 @@ typedef struct a52_state_s a52_state_t;
+ #define A52_LFE 16
+ #define A52_ADJUST_LEVEL 32
+ 
++/* Defined in a52_dec.c, called from main.c. */
++extern a52_state_t * (*a52_init) (uint32_t);
++extern sample_t * (*a52_samples) (a52_state_t *);
++extern int (*a52_syncinfo) (uint8_t * , int * , int * , int * );
++extern int (*a52_frame) (a52_state_t * , uint8_t * , int * , level_t * , sample_t );
++extern int (*a52_block) (a52_state_t * );
++extern void (*a52_free) (a52_state_t * );
+ extern a52_state_t * state;
+ 
+ int ddvd_ac3_decode(const uint8_t *input, unsigned int len, int16_t *output);
