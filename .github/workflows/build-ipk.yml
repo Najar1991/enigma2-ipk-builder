@@ -319,6 +319,107 @@ jobs:
                   print(target, 'fallback added sysvinit to DISTRO_FEATURES')
           PY
 
+          # --- wrynose QA drift: buildpaths is now an ERROR, not a warning ---
+          # meta-openpli/conf/layer.conf says
+          #   WARN_QA:remove = "buildpaths"
+          # because on scarthgap buildpaths was a WARNING. In wrynose
+          # insane.bbclass moved it into ERROR_QA, so removing it from
+          # WARN_QA is a no-op and any .pyc carrying a TMPDIR path becomes
+          # fatal (tuxtxt-enigma2 do_package_qa in run 47115349986).
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('meta-openpli/conf/layer.conf')
+          s = p.read_text()
+          if 'ERROR_QA:remove' in s and 'buildpaths' in s.split('ERROR_QA:remove', 1)[1].split('\n\n')[0]:
+              print('layer.conf: buildpaths already demoted')
+          else:
+              needle = 'WARN_QA:remove = "buildpaths"'
+              if needle in s:
+                  s = s.replace(needle, 'ERROR_QA:remove += "buildpaths"\n' + needle)
+              else:
+                  s = s.rstrip('\n') + '\nERROR_QA:remove += "buildpaths"\n'
+              p.write_text(s)
+              print('layer.conf: buildpaths demoted from ERROR_QA (wrynose moved it)')
+          final = p.read_text()
+          assert 'ERROR_QA:remove' in final and 'buildpaths' in final, 'buildpaths demotion missing'
+          print('layer.conf verified')
+          PY
+
+          # --- compileall must not embed TMPDIR in the .pyc ---
+          # `python3 -m compileall -b ${D}` bakes the absolute build path into
+          # every code object's co_filename, so the shipped .pyc contains
+          # "/home/runner/.../tmp/work/..." and do_package_qa fails the
+          # buildpaths check. Verified locally: absolute ${D} -> TMPDIR
+          # present in the .pyc; `-s ${D} -p /` -> correct "/usr/lib/..."
+          # name and no build path at all.
+          # Rewriting the class (not just tuxtxt) covers all 54 recipes that
+          # inherit python3-compileall; the direct per-recipe invocations are
+          # handled by the same rewrite.
+          python3 - <<'PY'
+          import pathlib, re
+          COMPILEALL = re.compile(r'-m\s*compileall\b')
+
+          def rewrite(line):
+              if '${D}' not in line or not COMPILEALL.search(line):
+                  return line, False
+              if '-s ${D}' in line:
+                  return line, False
+              # An existing -d is always wrong here: alone it leaves TMPDIR in
+              # place, and combined with -s/-p python rejects the invocation.
+              m = re.search(r'\s-d\s+\S+', line)
+              if m:
+                  return line[:m.start()] + ' -s ${D} -p /' + line[m.end():], True
+              m = COMPILEALL.search(line)
+              return line[:m.end()] + ' -s ${D} -p /' + line[m.end():], True
+
+          changed = []
+          for pat in ('meta-*/**/*.bb', 'meta-*/**/*.bbappend', 'meta-*/**/*.inc',
+                      'meta-*/**/classes*/*.bbclass'):
+              for f in pathlib.Path('.').glob(pat):
+                  if 'openembedded-core' in str(f) or '/build/' in str(f):
+                      continue
+                  try:
+                      st = f.read_text(errors='ignore')
+                  except Exception:
+                      continue
+                  if 'compileall' not in st:
+                      continue
+                  out, dirty = [], False
+                  for line in st.splitlines(True):
+                      if line.lstrip().startswith('#'):
+                          out.append(line); continue
+                      nl, ch = rewrite(line)
+                      out.append(nl); dirty = dirty or ch
+                  if dirty:
+                      f.write_text(''.join(out))
+                      changed.append(str(f))
+          for c in changed:
+              print('compileall strip-dir fixed:', c)
+          print('compileall files changed:', len(changed))
+          if not changed:
+              print('::warning::no compileall invocation rewritten (anchors changed?)')
+
+          # Hard check: the class must carry the strip dir, and no invocation
+          # may pass ${D} to compileall without it.
+          cls = pathlib.Path('meta-openpli/classes/python3-compileall.bbclass').read_text()
+          if 'compileall -s ${D}' not in cls:
+              raise SystemExit('ERROR: python3-compileall.bbclass still compiles ${D} without -s')
+          bad = []
+          for pat in ('meta-*/**/*.bb', 'meta-*/**/*.bbappend', 'meta-*/**/*.inc'):
+              for f in pathlib.Path('.').glob(pat):
+                  if '/build/' in str(f):
+                      continue
+                  for i, line in enumerate(f.read_text(errors='ignore').splitlines(), 1):
+                      if line.lstrip().startswith('#'):
+                          continue
+                      if COMPILEALL.search(line) and '${D}' in line and '-s ${D}' not in line:
+                          bad.append('%s:%d: %s' % (f, i, line.strip()))
+          if bad:
+              print('\n'.join(bad))
+              raise SystemExit('ERROR: compileall without -s ${D} would embed TMPDIR (fatal buildpaths)')
+          print('compileall strip-dir verified')
+          PY
+
       - name: Fix rust-source UNPACKDIR collision for bitbake 2.20 (wrynose)
         run: |
           set -e
@@ -556,6 +657,29 @@ jobs:
           grep -qE '^[[:space:]]*inherit[^#]*\bautotools\b' "$LUR" \
             || { echo '::error::libudfread recipe does not inherit autotools'; exit 1; }
           echo '--- libudfread build system: autotools ---'
+
+          # Guard the two wrynose QA fixes applied by the compat step, so a
+          # later upstream sync cannot silently reintroduce them.
+          # NOTE: this step runs from the repo root, so paths are prefixed
+          # with openpli-oe-core/ (the Verify step runs inside $BD instead).
+          # 1) buildpaths is an ERROR in wrynose; meta-openpli only removed it
+          #    from WARN_QA (scarthgap behaviour). tuxtxt-enigma2 died on this.
+          grep -qE '^ERROR_QA:remove.*buildpaths' openpli-oe-core/meta-openpli/conf/layer.conf \
+            || { echo '::error::meta-openpli layer.conf no longer demotes buildpaths from ERROR_QA'; exit 1; }
+          # 2) compileall must strip ${D}, otherwise the build path is baked
+          #    into every .pyc and trips that very check.
+          cmpcls=openpli-oe-core/meta-openpli/classes/python3-compileall.bbclass
+          grep -q 'compileall -s ${D}' "$cmpcls" \
+            || { echo '::error::python3-compileall.bbclass compiles ${D} without -s (TMPDIR in .pyc)'; exit 1; }
+          left=$(grep -rn --include='*.bb' --include='*.bbappend' --include='*.inc' \
+                   'compileall' openpli-oe-core/meta-* 2>/dev/null \
+                 | grep '\${D}' | grep -v -- '-s \${D}' | grep -v openembedded-core || true)
+          if [ -n "$left" ]; then
+            echo "$left"
+            echo '::error::compileall ${D} without -s ${D} survives (fatal buildpaths QA)'
+            exit 1
+          fi
+          echo '--- wrynose QA compat: buildpaths demoted, compileall strips ${D} ---'
       - name: Apply requested SRCREVs / control-run toggle
         run: |
           set -e
