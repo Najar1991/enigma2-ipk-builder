@@ -508,6 +508,9 @@ jobs:
             meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend \
             meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
             meta-local/recipes-support/libudfread/libudfread_git.bb \
+            meta-local/recipes-core/glib-2.0/glib-2.0_%.bbappend \
+            meta-local/recipes-core/glibc/glibc_2.%.bbappend \
+            meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
             meta-local/recipes-openpli/enigma2/enigma2.bbappend
           do
             test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
@@ -725,6 +728,33 @@ jobs:
               grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" "/tmp/bb-${prov}.txt" | head -n 40 || echo "(none captured)"
             fi
           done
+
+          bitbake -e glibc > /tmp/bb-glibc.txt 2>/tmp/bb-glibc.err || { tail -n 80 /tmp/bb-glibc.err; exit 1; }
+          # glibc patches here are written for glibc 2.39 (scarthgap). wrynose
+          # ships 2.43 where 0006-...-remove-arc4random-implementation.patch
+          # applies only partially: it strips
+          #   #include <not-cancel.h>            (hunk succeeds)
+          # but fails to rename
+          #   __getrandom_nocancel_nostatus -> _direct  (hunk fails)
+          # leaving malloc.c using a helper whose declaration was removed.
+          # The patch only exists to make `passwd` work on kernel 3.x; this
+          # machine runs 4.4.176 and glibc 2.43 falls back to /dev/urandom on
+          # ENOSYS anyway. Assert it is gone and the other three are kept.
+          GURI=$(grep -m1 '^SRC_URI=' /tmp/bb-glibc.txt | cut -d'"' -f2)
+          echo "glibc SRC_URI=$GURI"
+          case "$GURI" in
+            *0006-PATCH-remove-arc4random-implementation.patch*)
+              echo '::error::glibc still carries 0006-remove-arc4random (breaks do_patch on glibc 2.43)'
+              exit 1 ;;
+          esac
+          for keep in 0001-ptrace-protect-ptrace_peeksiginfo_args-from-redefint \
+                      0005-Revert-Linux-Use-32-bit-vDSO-for-clock_gettime-getti; do
+            case "$GURI" in
+              *"$keep"*) ;;
+              *) echo "::error::glibc lost required patch: $keep"; exit 1 ;;
+            esac
+          done
+          echo 'glibc patch set verified'
 
           if ! bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err; then
             echo "::error::bitbake -e enigma2 failed"
