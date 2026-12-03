@@ -7,4 +7,4 @@
 # only metadata.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI += "file://0001-remove-free-threading-classifier.patch"
-SRC_URI[0001-remove-free-threading-classifier.patch.sha256sum] = "a2aa7ec86fa0d3ab49de639b5f736c19b069c7a877b7c555ddadc768d269deae"
+SRC_URI[0001-remove-free-threading-classifier.patch.sha256sum] = "f2859d5cce963cea8ae7a8e2df343bea5b88b2658982d19c13f499ed00197c7e"

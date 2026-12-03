@@ -1,5 +1,5 @@
---- pyproject.toml
-+++ pyproject.toml
+--- a/pyproject.toml
++++ b/pyproject.toml
 @@ -27,7 +27,6 @@
      "Programming Language :: Python :: 3.12",
      "Programming Language :: Python :: 3.13",
