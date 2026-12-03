@@ -197,6 +197,21 @@ jobs:
                               '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
                   st = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
                               '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
+                  # S = "...${WORKDIR}/git/<subdir>" must map to
+                  # ${UNPACKDIR}/${BP}/<subdir>, NOT ${UNPACKDIR}/git/<subdir>.
+                  # bitbake 2.20 unpacks a git SRC_URI to
+                  # ${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX} and
+                  # BB_GIT_DEFAULT_DESTSUFFIX = ${BP}, so there is no /git
+                  # directory at all (verified: zero "sources/git" paths in
+                  # the run 47021471979 build log). The generic rewrite below
+                  # would produce a non-existent S for the 14 OpenPLi recipes
+                  # that use this form (libtuxtxt, tuxbox-common, udpxy, ...).
+                  st = re.sub(r'^(\s*S\s*=\s*"[^"\n]*)\$\{WORKDIR\}/git/([^"\n]+)"',
+                              lambda m: m.group(1) + '${UNPACKDIR}/${BP}/' + m.group(2) + '"',
+                              st, flags=re.M)
+                  st = re.sub(r"^(\s*S\s*=\s*'[^'\n]*)\$\{WORKDIR\}/git/([^'\n]+)'",
+                              lambda m: m.group(1) + '${UNPACKDIR}/${BP}/' + m.group(2) + "'",
+                              st, flags=re.M)
                   st = re.sub(r'^(\s*[SB]\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\})',
                               lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
                               st, flags=re.M)
@@ -504,11 +519,23 @@ jobs:
           # S = "${WORKDIR}/git". The compat step rewrites those, so none must
           # survive anywhere in the meta layers (libdreamdvd died on this).
           hits=$(grep -rn --include='*.bb' --include='*.bbclass' --include='*.inc' \
+                   --include='*.bbappend' \
                    '^[[:space:]]*S[[:space:]]*=[[:space:]]*"${WORKDIR}/git"' \
                    openpli-oe-core/meta-* 2>/dev/null | grep -v openembedded-core || true)
           if [ -n "$hits" ]; then
             echo "$hits"
             echo '::error::S = "${WORKDIR}/git" still present (wrynose do_unpack fatal)'
+            exit 1
+          fi
+          # ${UNPACKDIR}/git never exists: a git SRC_URI unpacks to
+          # ${UNPACKDIR}/${BP}. Any S pointing there is a dead path.
+          hits2=$(grep -rn --include='*.bb' --include='*.bbclass' --include='*.inc' \
+                    --include='*.bbappend' \
+                    '^[[:space:]]*S[[:space:]]*=[[:space:]]*"[^"]*${UNPACKDIR}/git' \
+                    openpli-oe-core/meta-* 2>/dev/null | grep -v openembedded-core || true)
+          if [ -n "$hits2" ]; then
+            echo "$hits2"
+            echo '::error::S points at ${UNPACKDIR}/git, which does not exist (git unpacks to ${UNPACKDIR}/${BP})'
             exit 1
           fi
           echo '--- class/recipe S compat: clean ---'
