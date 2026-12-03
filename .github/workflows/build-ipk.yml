@@ -542,6 +542,20 @@ jobs:
             exit 1
           fi
           echo '--- class/recipe S compat: clean ---'
+
+          # libudfread is pinned to b3e6936 (== the feed's 1.1.2-git108), which
+          # is autotools-only: meson.build only appears in 84333f8 (2025-03-29),
+          # not an ancestor of the pin. A `meson` inherit there kills
+          # do_configure with "Neither source directory ... meson.build".
+          LUR=openpli-oe-core/meta-local/recipes-support/libudfread/libudfread_git.bb
+          test -f "$LUR" || { echo "::error::missing $LUR"; exit 1; }
+          if grep -qE '^[[:space:]]*inherit[^#]*\bmeson\b' "$LUR"; then
+            echo '::error::libudfread recipe still inherits meson; b3e6936 has no meson.build'
+            exit 1
+          fi
+          grep -qE '^[[:space:]]*inherit[^#]*\bautotools\b' "$LUR" \
+            || { echo '::error::libudfread recipe does not inherit autotools'; exit 1; }
+          echo '--- libudfread build system: autotools ---'
       - name: Apply requested SRCREVs / control-run toggle
         run: |
           set -e
