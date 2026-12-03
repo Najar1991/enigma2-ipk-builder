@@ -6,3 +6,4 @@
 # before the wheel build. This does not affect functionality - it is
 # only metadata.
 SRC_URI += "file://0001-remove-free-threading-classifier.patch"
+SRC_URI[0001-remove-free-threading-classifier.patch.sha256sum] = "a2aa7ec86fa0d3ab49de639b5f736c19b069c7a877b7c555ddadc768d269deae"
