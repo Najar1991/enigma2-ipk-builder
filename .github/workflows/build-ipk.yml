@@ -46,7 +46,29 @@ jobs:
       - name: Free disk space
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 1024
+          # This action builds an LVM volume group out of two sparse loop
+          # images (one on /, one on /mnt) and mounts the result at
+          # GITHUB_WORKSPACE. The root image consumes ROOT_FREE -
+          # root-reserve-mb, so whatever we reserve here is ALL the free
+          # space left on / for the rest of the job.
+          #
+          # At 1024 MB that was fatal: run 47152864978 finished with
+          #   /dev/root  146G  145G  512M  100% /
+          # and Save sstate cache died writing its tarball:
+          #   zstd: error 70 : Write error : cannot write block :
+          #     No space left on device
+          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
+          #   Cache save failed
+          # because actions/cache writes cache.tzst into RUNNER_TEMP
+          # (/home/runner/work/_temp) which is on /, NOT on the 99 GB
+          # buildlv. The step still reported "success", so this silently
+          # threw away ~5,200 built tasks per run and every subsequent
+          # run had to rebuild from the old snapshot.
+          #
+          # 4 GB is enough for the ~1.2 GB sstate tarball with 3x headroom
+          # while still leaving the build volume ~96 GB, essentially what it
+          # had before (99 GB).
+          root-reserve-mb: 4096
           temp-reserve-mb: 512
           swap-size-mb: 4096
           remove-dotnet: 'true'
@@ -335,9 +357,16 @@ jobs:
           else:
               needle = 'WARN_QA:remove = "buildpaths"'
               if needle in s:
-                  s = s.replace(needle, 'ERROR_QA:remove += "buildpaths"\n' + needle)
+                  # Use plain `=` rather than `+=`: for `:remove` bitbake
+                  # appends [value, override] pairs to a list either way
+                  # (data_smart.py setVar), so this ADDS to the existing
+                  # multi-line ERROR_QA:remove above instead of replacing
+                  # it, and avoids bitbake's
+                  # "ERROR_QA:remove += is not a recommended operator
+                  # combination" warning seen in run 47152864978.
+                  s = s.replace(needle, 'ERROR_QA:remove = "buildpaths"\n' + needle)
               else:
-                  s = s.rstrip('\n') + '\nERROR_QA:remove += "buildpaths"\n'
+                  s = s.rstrip('\n') + '\nERROR_QA:remove = "buildpaths"\n'
               p.write_text(s)
               print('layer.conf: buildpaths demoted from ERROR_QA (wrynose moved it)')
           final = p.read_text()
@@ -985,6 +1014,75 @@ jobs:
           fi
           for f in out/*.ipk out/*.deb; do [ -f "$f" ] || continue; sha256sum "$f"; done || true
           ls -la out/ || true
+
+      - name: Free disk before caching
+        if: always()
+        run: |
+          # actions/cache writes cache.tzst into RUNNER_TEMP
+          # (/home/runner/work/_temp), which lives on / - not on the 99 GB
+          # buildlv that maximize-build-space mounted at GITHUB_WORKSPACE.
+          # So what matters here is free space on /, and only / .
+          #
+          # Run 47152864978 ended at
+          #   /dev/root  146G  145G  512M  100% /
+          # and the save died:
+          #   zstd: error 70 : Write error : cannot write block :
+          #     No space left on device
+          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
+          #   Cache save failed.
+          # yet the step still reported success, so ~5,200 built tasks were
+          # silently discarded.
+          #
+          # The durable fix is root-reserve-mb (step "Free disk space");
+          # this step only trims the build tree so entries are not packed
+          # twice, and prints the numbers so a regression is visible.
+          cd openpli-oe-core 2>/dev/null || exit 0
+          echo '--- before ---'
+          df -h / | tail -1
+          du -sh sstate-cache 2>/dev/null || true
+          du -sh build/tmp/work 2>/dev/null || true
+          du -sh downloads 2>/dev/null || true
+
+          # Never wipe scratch if the state we actually want is missing.
+          if [ ! -d sstate-cache ]; then
+            echo '::warning::no sstate-cache directory; skipping cleanup'
+            exit 0
+          fi
+          # Keep out/ (holds the artifact) - it lives outside this tree anyway.
+          # tmp/work is pure scratch: everything worth keeping lives in
+          # sstate-cache. downloads/ is not cached at all (many GB of tarballs,
+          # re-fetched quickly).
+          rm -rf build/tmp/work build/tmp/sysroots-components \
+                 build/tmp/sysroots-uninative build/tmp/work-shared 2>/dev/null || true
+          rm -rf downloads 2>/dev/null || true
+          find build/tmp -maxdepth 1 -type d \( -name 'work*' -o -name 'sysroots*' \) \
+               -exec rm -rf {} + 2>/dev/null || true
+
+          # Clear stale per-run action caches that accumulate on / : the
+          # restored cache.tzst (1.17 GB) is extracted into RUNNER_TEMP and
+          # left behind, which is a large part of why root had only 512 MB
+          # free at save time.
+          rm -f /home/runner/work/_temp/*.tzst 2>/dev/null || true
+
+          echo '--- after ---'
+          df -h / | tail -1
+          du -sh sstate-cache 2>/dev/null || true
+
+          # Report loudly rather than pretending the cache was saved, but do
+          # NOT fail: the ipk is already in out/ and is what actually matters.
+          # The save writes its tarball to RUNNER_TEMP on /, and the observed
+          # snapshot compresses to ~1.2 GB, so require a 2 GB floor.
+          AVAIL_MB=$(df --block-size=1M --output=avail / | tail -1 | tr -d ' ')
+          echo "free on /: ${AVAIL_MB} MB"
+          if [ "$AVAIL_MB" -lt 2048 ]; then
+            MSG="only ${AVAIL_MB} MB free on / but Save sstate cache needs ~2 GB there for its tarball - this run's built tasks will be discarded and the next run must rebuild them (exactly what happened in run 47152864978)"
+            echo "::warning::${MSG}"
+            {
+              echo "### ⚠️ sstate cache at risk"
+              echo
+              echo "$MSG"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Prune old sstate caches
         if: always()
