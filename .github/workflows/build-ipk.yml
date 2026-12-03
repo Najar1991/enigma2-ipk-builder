@@ -757,6 +757,19 @@ jobs:
           # for both target and native (bitbake needs the -native suffix).
           echo 'PREFERRED_VERSION_python3-packaging = "26.0"' >> "$BD/conf/local.conf"
           echo 'PREFERRED_VERSION_python3-packaging-native = "26.0"' >> "$BD/conf/local.conf"
+          # Same class of problem, different package: hatchling validates every
+          # classifier in pyproject.toml against the trove-classifiers list and
+          # hard-fails on unknown ones. meta-openpli ships 2025.3.19.19, which
+          # has zero "Free Threading" classifiers, so python3-urllib3 died with
+          #   ValueError: Unknown classifier in field `project.classifiers`:
+          #   Programming Language :: Python :: Free Threading :: 2 - Beta
+          # (run 47152864978). oe-core ships 2026.1.14.14, which has all five,
+          # including that exact string. The two recipes are otherwise
+          # byte-identical (same LICENSE/md5/inherit/calver dep), so this is
+          # only a version bump. It matters well beyond urllib3: 101 recipes
+          # inherit python_hatchling and depend on trove-classifiers-native.
+          echo 'PREFERRED_VERSION_python3-trove-classifiers = "2026.1.14.14"' >> "$BD/conf/local.conf"
+          echo 'PREFERRED_VERSION_python3-trove-classifiers-native = "2026.1.14.14"' >> "$BD/conf/local.conf"
           # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
           echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
           # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
@@ -915,6 +928,23 @@ jobs:
           DDREV=$(grep -m1 '^SRCREV=' /tmp/bb-ddvd.txt | cut -d'"' -f2)
           echo "libdreamdvd SRCREV=$DDREV"
           test "$DDREV" = "${{ inputs.libdreamdvd_srcrev }}" || { echo "::error::libdreamdvd SRCREV mismatch"; exit 1; }
+
+          # hatchling validates every pyproject.toml classifier against the
+          # trove-classifiers list and hard-fails on unknown ones. meta-openpli
+          # ships 2025.3.19.19 which has zero "Free Threading" classifiers, so
+          # python3-urllib3 died with
+          #   ValueError: Unknown classifier ... Free Threading :: 2 - Beta
+          # (run 47152864978). oe-core's 2026.1.14.14 has all five. 101 recipes
+          # inherit python_hatchling and depend on trove-classifiers-native, so
+          # assert the newer version actually won before spending 3 hours.
+          bitbake -e python3-trove-classifiers > /tmp/bb-tc.txt 2>/tmp/bb-tc.err \
+            || { tail -n 60 /tmp/bb-tc.err; echo "::error::bitbake -e python3-trove-classifiers failed"; exit 1; }
+          TCPV=$(grep -m1 '^PV=' /tmp/bb-tc.txt | cut -d'"' -f2)
+          echo "trove-classifiers PV=$TCPV"
+          case "$TCPV" in
+            2026.*) ;;
+            *) echo "::error::trove-classifiers resolved to $TCPV; needs 2026.1.14.14 (older lacks the Free Threading classifiers)"; exit 1 ;;
+          esac
 
       - name: Build enigma2 package
         run: |
