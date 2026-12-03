@@ -956,6 +956,49 @@ jobs:
           for f in out/*.ipk out/*.deb; do [ -f "$f" ] || continue; sha256sum "$f"; done || true
           ls -la out/ || true
 
+      - name: Prune old sstate caches
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GitHub keeps at most 10 GB of actions caches per repository. Each
+          # sstate snapshot is ~1.2 GB, so only ~8 fit. When the limit is hit
+          # every new save fails ("Unable to reserve cache") and each run
+          # silently restarts from whatever snapshot last fitted - runs 4 and
+          # 5 both lost ~3300 newly built tasks this way.
+          # Keep the newest snapshot (the one with the most built state) and
+          # drop the rest, so the save at the end of this run has room.
+          set -u
+          API="https://api.github.com/repos/${{ github.repository }}/actions/caches?per_page=100"
+          curl -sS -H "Authorization: token $GH_TOKEN" "$API" > /tmp/caches.json || exit 0
+          python3 - <<'PY' > /tmp/victims.txt
+          import json
+          try:
+              cs = json.load(open('/tmp/caches.json')).get('actions_caches', [])
+          except Exception:
+              raise SystemExit(0)
+          mine = [c for c in cs if c['key'].startswith('sstate-openpli-wrynose-')]
+          if len(mine) <= 1:
+              raise SystemExit(0)
+          mine.sort(key=lambda c: c['created_at'], reverse=True)
+          keep = mine[0]
+          # Keep the newest, plus anything under 6 GB only if it is newer than
+          # the newest; simplest correct policy: keep exactly one.
+          for c in mine[1:]:
+              print(c['id'])
+          PY
+          n=0
+          while read -r id; do
+            [ -n "$id" ] || continue
+            code=$(curl -sS -X DELETE -H "Authorization: token $GH_TOKEN" \
+                   "https://api.github.com/repos/${{ github.repository }}/actions/caches/$id" \
+                   -o /dev/null -w '%{http_code}') || true
+            echo "pruned cache $id -> $code"
+            n=$((n+1))
+          done < /tmp/victims.txt
+          echo "pruned $n old sstate snapshot(s)"
+
       - name: Save sstate cache
         if: always()
         uses: actions/cache/save@v4
