@@ -10,6 +10,42 @@ SRCREV:pn-enigma2 = "91d32b5c2d4223e4b8f6410dac933bc04200c762"
 # RAM timeshift + Precise Recovery System (Nov 2026), clean patch on top of SRCREV.
 SRC_URI += "file://ram-timeshift-prs.patch"
 
+# Expose the timeshift-synchronisation API that external audio plugins use.
+#
+# MixAudio's RAM timeshift and stream-clock sync (config.plugins.MixAudio
+# .timeshiftMode = "ram") call three methods on the service's
+# iTimeshiftService object:
+#
+#     ts.isTimeshiftMemory()
+#     ts.seekTimeshiftDelay(ms)
+#     ts.getTimeshiftDelay()
+#
+# and it hard-refuses to start without them:
+#
+#     if not hasattr(ts, "getTimeshiftDelay") or not hasattr(ts, "setTimeshiftSyncEnabled"):
+#         self.logger.warning("This Enigma2 version has no stream-clock synchronization recovery")
+#         return False
+#
+# ram-timeshift-prs.patch implements setTimeshiftSyncEnabled() and
+# getTimeshiftDelay() on eDVBServicePlay, but only declares them in
+# servicedvb.h. SWIG builds the Python proxy from lib/service/iservice.h,
+# where iTimeshiftService still had the plain OpenPLi set, so none of the
+# three ever reached Python:
+#
+#     openatv 8.1  enigma.pyc: iTimeshiftServicePtr_getTimeshiftDelay, ...
+#     our ipk      enigma.pyc: (absent)
+#
+# That is why pressing pause inside MixAudio does nothing on this image while
+# it works on OpenBh/OpenATV. The C++ side was already there; only the
+# interface declaration was missing.
+#
+# This patch adds exactly the upstream OpenATV declarations to
+# iTimeshiftService, the matching eRamServicePlay overrides, and the
+# eDVBChannel::seekSourcePosition() helper that eRamServicePlay::seekTimeshiftDelay()
+# calls. All added lines are byte-identical to openatv/enigma2 master; it does
+# not touch a single line of the PRS or RAM ring-buffer logic.
+SRC_URI += "file://mixaudio-timeshift-sync.patch"
+
 # ---------------------------------------------------------------------------
 # Restore the legacy (pre-PEP3147) .pyc layout that enigma2 requires.
 #

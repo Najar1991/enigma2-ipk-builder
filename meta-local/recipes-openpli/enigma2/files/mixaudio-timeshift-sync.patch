@@ -1,0 +1,115 @@
+diff --git a/lib/dvb/dvb.cpp b/lib/dvb/dvb.cpp
+index 25336db..1c7d6a0 100644
+--- a/lib/dvb/dvb.cpp
++++ b/lib/dvb/dvb.cpp
+@@ -2455,6 +2455,20 @@ void eDVBChannel::forceSourcePosition(off_t offset)
+ 		m_pvr_thread->forcePosition(offset);
+ }
+ 
++RESULT eDVBChannel::seekSourcePosition(off_t offset)
++{
++	if (!m_pvr_thread || offset < 0 || offset % 188)
++		return -1;
++	// Apply the new source position while stopped, then flush in playback order.
++	m_pvr_thread->pause();
++	m_pvr_thread->forcePosition(offset);
++	::ioctl(m_pvr_fd_dst, 0);
++	if (m_cue && m_cue->m_decoding_demux)
++		m_cue->m_decoding_demux->flush();
++	m_pvr_thread->resume();
++	return 0;
++}
++
+ void eDVBChannel::flushPVR(iDVBDemux *decoding_demux)
+ {
+ 			/* when seeking, we have to ensure that all buffers are flushed.
+diff --git a/lib/dvb/dvb.h b/lib/dvb/dvb.h
+index b0d5a70..d0f1472 100644
+--- a/lib/dvb/dvb.h
++++ b/lib/dvb/dvb.h
+@@ -293,6 +293,7 @@ public:
+ 	RESULT getLength(pts_t &len);
+ 	RESULT getCurrentPosition(iDVBDemux *decoding_demux, pts_t &pos, int mode);
+ 	void forceSourcePosition(off_t offset) override;
++	RESULT seekSourcePosition(off_t offset) override;
+ 
+ 	int getUseCount() { return m_use_count; }
+ 
+diff --git a/lib/dvb/idvb.h b/lib/dvb/idvb.h
+index da73202..d9f640b 100644
+--- a/lib/dvb/idvb.h
++++ b/lib/dvb/idvb.h
+@@ -693,6 +693,7 @@ public:
+ 		   without going through the cue sheet. Used by RAM timeshift, whose
+ 		   source has no .ap metadata for eDVBTSTools to seek with. */
+ 	virtual void forceSourcePosition(off_t /*offset*/) {}
++	virtual RESULT seekSourcePosition(off_t /*offset*/) { return -1; }
+ };
+ 
+ class iDVBSectionReader;
+diff --git a/lib/service/eramserviceplay.cpp b/lib/service/eramserviceplay.cpp
+index 468bf8a..9df2370 100644
+--- a/lib/service/eramserviceplay.cpp
++++ b/lib/service/eramserviceplay.cpp
+@@ -260,6 +260,23 @@ RESULT eRamServicePlay::saveTimeshiftFile() {
+ 	return 0;
+ }
+ 
++RESULT eRamServicePlay::seekTimeshiftDelay(int milliseconds) {
++	if (milliseconds < 0 || milliseconds > 60000 || !m_timeshift_active || !m_ram_ring
++		|| m_stream_corruption_detected)
++		return -1;
++	const off_t offset = m_ram_ring->findDelayOffset((pts_t)milliseconds * 90);
++	ePtr<iDVBPVRChannel> channel;
++	if (offset < 0 || m_service_handler_timeshift.getPVRChannel(channel) || !channel)
++		return -1;
++	eDebug("[eRamServicePlay] Synchronization seek: delay=%d ms, offset=%lld", milliseconds, (long long)offset);
++	const RESULT result = channel->seekSourcePosition(offset);
++	// An explicit synchronization seek supersedes the old recovery position.
++	// Otherwise the post-gap check can wait for a timestamp we just skipped.
++	if (!result)
++		resetRecoveryState();
++	return result;
++}
++
+ ePtr<iTsSource> eRamServicePlay::createTsSource(eServiceReferenceDVB& ref, int /*packetsize*/) {
+ 	if (!m_ram_ring)
+ 		return eDVBServicePlay::createTsSource(ref);
+diff --git a/lib/service/eramserviceplay.h b/lib/service/eramserviceplay.h
+index 223f05d..381709c 100644
+--- a/lib/service/eramserviceplay.h
++++ b/lib/service/eramserviceplay.h
+@@ -35,6 +35,9 @@ public:
+ 	RESULT activateTimeshift() override;
+ 	RESULT saveTimeshiftFile() override; // no-op: nothing on disk
+ 	RESULT setNextPlaybackFile(const char *fn) override { return 0; } // no files in RAM mode
++	bool isTimeshiftMemory() override { return true; }
++	RESULT seekTimeshiftDelay(int milliseconds) override;
++	long long getTimeshiftFileSize() override { return -1; }
+ 	void serviceEventTimeshift(int event) override;
+ 
+ 	RESULT timeshift(ePtr<iTimeshiftService>& ptr) override { ptr = this; return 0; }
+diff --git a/lib/service/iservice.h b/lib/service/iservice.h
+index 988c185..e00ca36 100644
+--- a/lib/service/iservice.h
++++ b/lib/service/iservice.h
+@@ -668,6 +668,19 @@ public:
+ 	virtual RESULT saveTimeshiftFile()=0;
+ 	virtual std::string getTimeshiftFilename()=0;
+ 	virtual void switchToLive()=0;
++	// Confirmed, complete TS packets across all parts; -1 when unavailable.
++	virtual long long getTimeshiftFileSize() { return -1; }
++	// Immutable decoder PID cache for the current native buffer; empty if unavailable.
++	virtual std::string getTimeshiftServiceData() { return ""; }
++	// RAM sources have no recording file and must bypass disk PTS bookkeeping.
++	virtual bool isTimeshiftMemory() { return false; }
++	// Optional, bounded RAM-buffer repositioning for external-audio synchronization.
++	// Does not enable general seeking or change ordinary timeshift recovery.
++	virtual RESULT seekTimeshiftDelay(int /*milliseconds*/) { return -1; }
++	// Opt-in recovery for plugin-owned external-audio synchronization buffers.
++	virtual RESULT setTimeshiftSyncEnabled(bool /*enabled*/) { return -1; }
++	// Incoming and decoded timestamps in the same 90 kHz stream clock domain.
++	virtual RESULT getTimeshiftDelay(pts_t &SWIG_NAMED_OUTPUT(delay)) { delay = 0; return -1; }
+ };
+ SWIG_TEMPLATE_TYPEDEF(ePtr<iTimeshiftService>, iTimeshiftServicePtr);
+ 

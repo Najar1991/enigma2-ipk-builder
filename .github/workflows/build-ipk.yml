@@ -703,6 +703,8 @@ jobs:
              openpli-oe-core/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend
           cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
+          cp builder/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch
           cp builder/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
           # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
@@ -750,7 +752,9 @@ jobs:
             meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
             meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
             meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
-            meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend
+            meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
+            meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend \
+            meta-local/recipes-devtools/python/python3-uv-build_0.10.%.bbappend
           do
             test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
           done
@@ -840,6 +844,7 @@ jobs:
           sed -i "s|^SRCREV:pn-libdreamdvd = .*|SRCREV:pn-libdreamdvd = \"${{ inputs.libdreamdvd_srcrev }}\"|" "$DD"
           if [ "${{ inputs.skip_patch }}" = "true" ]; then
             sed -i '/ram-timeshift-prs.patch/d' "$BB"
+            sed -i '/mixaudio-timeshift-sync.patch/d' "$BB"
           fi
           echo '--- enigma2.bbappend ---'; cat "$BB"
           echo '--- libdreamdvd bbappend ---'; cat "$DD"
@@ -1084,6 +1089,7 @@ jobs:
           test "$SRCREV" = "${{ inputs.enigma2_srcrev }}" || { echo "::error::SRCREV mismatch"; exit 1; }
           if [ "${{ inputs.skip_patch }}" != "true" ]; then
             echo "$URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::patch missing from SRC_URI"; exit 1; }
+            echo "$URI" | grep -q 'mixaudio-timeshift-sync.patch' || { echo "::error::mixaudio patch missing from SRC_URI"; exit 1; }
           fi
           bitbake -e libdreamdvd > /tmp/bb-ddvd.txt 2>/tmp/bb-ddvd.err || { tail -n 80 /tmp/bb-ddvd.err; exit 1; }
           DDREV=$(grep -m1 '^SRCREV=' /tmp/bb-ddvd.txt | cut -d'"' -f2)
@@ -1231,6 +1237,49 @@ jobs:
           done
           rm -rf "$pyc_tmp"
           echo '--- pyc layout OK (flat, no __pycache__) ---'
+
+          # --- verify the MixAudio timeshift API actually reached SWIG ---
+          # The PRS patch implements setTimeshiftSyncEnabled()/getTimeshiftDelay()
+          # in C++, but SWIG only wraps what lib/service/iservice.h declares.
+          # Without mixaudio-timeshift-sync.patch none of these reach Python and
+          # MixAudio silently refuses to start its RAM timeshift:
+          #   "This Enigma2 version has no stream-clock synchronization recovery"
+          # so pressing pause inside the plugin does nothing.
+          api_tmp=$(mktemp -d)
+          for f in out/enigma2_*.ipk; do
+            [ -f "$f" ] || continue
+            case "$f" in *-dbg*|*-dev*|*-src*|*-meta*|*fonts*) continue ;; esac
+            ( cd "$api_tmp" && ar x "$OLDPWD/$f" )
+            data=$(ls "$api_tmp"/data.tar.* 2>/dev/null | head -1)
+            [ -n "$data" ] || { echo "::error::no data.tar in $f"; exit 1; }
+            case "$data" in
+              *.zst) zstd -dc "$data" > "$api_tmp/d.tar" ;;
+              *.gz)  gzip -dc "$data" > "$api_tmp/d.tar" ;;
+              *)     cp "$data" "$api_tmp/d.tar" ;;
+            esac
+            tar xf "$api_tmp/d.tar" -C "$api_tmp" 2>/dev/null || true
+            # SWIG writes enigma.pyc; automake may leave it flat (the layout we
+            # ship after the flatten fix) or inside __pycache__ as
+            # enigma.cpython-314.pyc. Accept either.
+            pyc=$(find "$api_tmp" -name 'enigma.pyc' -o -name 'enigma.cpython-*.pyc' 2>/dev/null | grep -v 'opt-[12]' | head -1)
+            [ -n "$pyc" ] || { echo "::error::no enigma.pyc in $f"; exit 1; }
+            missing=""
+            for sym in iTimeshiftServicePtr_getTimeshiftDelay \
+                       iTimeshiftServicePtr_setTimeshiftSyncEnabled \
+                       iTimeshiftServicePtr_isTimeshiftMemory \
+                       iTimeshiftServicePtr_seekTimeshiftDelay; do
+              grep -qa "$sym" "$pyc" || missing="$missing $sym"
+            done
+            if [ -n "$missing" ]; then
+              echo "::error::$f is missing SWIG timeshift symbols:$missing"
+              echo "::error::MixAudio will refuse RAM timeshift; check mixaudio-timeshift-sync.patch"
+              exit 1
+            fi
+            echo "ipk=$f timeshift SWIG API present"
+            rm -rf "$api_tmp"/*
+          done
+          rm -rf "$api_tmp"
+          echo '--- MixAudio timeshift API OK ---'
 
           ls -la out/ || true
 
