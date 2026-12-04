@@ -52,23 +52,25 @@ jobs:
           # root-reserve-mb, so whatever we reserve here is ALL the free
           # space left on / for the rest of the job.
           #
-          # At 1024 MB that was fatal: run 47152864978 finished with
-          #   /dev/root  146G  145G  512M  100% /
-          # and Save sstate cache died writing its tarball:
+          # actions/cache writes its tarball into RUNNER_TEMP
+          # (/home/runner/work/_temp), which is a SIBLING of the workspace
+          # mount and therefore still on /. That is why "Save sstate cache"
+          # keeps dying:
           #   zstd: error 70 : Write error : cannot write block :
           #     No space left on device
           #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
-          #   Cache save failed
-          # because actions/cache writes cache.tzst into RUNNER_TEMP
-          # (/home/runner/work/_temp) which is on /, NOT on the 99 GB
-          # buildlv. The step still reported "success", so this silently
-          # threw away ~5,200 built tasks per run and every subsequent
-          # run had to rebuild from the old snapshot.
+          # while the 99 GB buildlv sat at 16 GB used.
           #
-          # 4 GB is enough for the ~1.2 GB sstate tarball with 3x headroom
-          # while still leaving the build volume ~96 GB, essentially what it
-          # had before (99 GB).
-          root-reserve-mb: 4096
+          # Measured: with root-reserve-mb: 4096 (run 47194727795) root had
+          # only 1.3 GB free at save time, because the "Install host
+          # packages" step (~3 GB into /usr) and the restored cache.tzst
+          # (1.17 GB) both land on / after this action runs. sstate-cache is
+          # now 2.6 GB, so 1.3 GB cannot hold the tarball.
+          #
+          # 8192 leaves ~8 GB minus ~3 GB of packages, i.e. ~5 GB, which
+          # holds a 2.6 GB tarball with headroom. buildlv goes from 99 GB to
+          # ~95 GB and only ever uses ~16 GB, so this costs nothing real.
+          root-reserve-mb: 8192
           temp-reserve-mb: 512
           swap-size-mb: 4096
           remove-dotnet: 'true'
@@ -340,6 +342,11 @@ jobs:
                   target.write_text(ts)
                   print(target, 'fallback added sysvinit to DISTRO_FEATURES')
           PY
+
+          # RUNNER_TEMP for the cache steps points here (see Restore/Save
+          # sstate cache). It lives on the 99 GB buildlv via the workspace
+          # mount, because / only has a few GB and the sstate tarball is 2.6 GB.
+          mkdir -p "$GITHUB_WORKSPACE/.cache-tmp"
 
           # --- wrynose QA drift: buildpaths is now an ERROR, not a warning ---
           # meta-openpli/conf/layer.conf says
@@ -628,6 +635,12 @@ jobs:
             mkdir -p openpli-oe-core/meta-local/recipes-devtools
             cp -a builder/meta-local/recipes-devtools/. openpli-oe-core/meta-local/recipes-devtools/
           fi
+          # Generic recipe fixes that are not BSP/enigma2 specific
+          # (e.g. ofgwrite needs -std=gnu17 because gcc 15 defaults to C23).
+          if [ -d builder/meta-local/recipes-extended ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-extended
+            cp -a builder/meta-local/recipes-extended/. openpli-oe-core/meta-local/recipes-extended/
+          fi
           if [ -f builder/meta-local/fix-base-files.py ]; then
             cp builder/meta-local/fix-base-files.py openpli-oe-core/meta-local/fix-base-files.py
           fi
@@ -641,7 +654,8 @@ jobs:
             meta-local/recipes-core/glib-2.0/glib-2.0_%.bbappend \
             meta-local/recipes-core/glibc/glibc_2.%.bbappend \
             meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
-            meta-local/recipes-openpli/enigma2/enigma2.bbappend
+            meta-local/recipes-openpli/enigma2/enigma2.bbappend \
+            meta-local/recipes-extended/ofgwrite/ofgwrite.bbappend
           do
             test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
           done
@@ -832,6 +846,19 @@ jobs:
 
       - name: Restore sstate cache
         id: sstate
+        env:
+          # actions/toolkit's createTempDirectory() reads RUNNER_TEMP
+          # DIRECTLY (verified in packages/cache/src/internal/cacheUtils.ts:
+          #   let tempDirectory = process.env['RUNNER_TEMP'] || ''
+          #   const dest = path.join(tempDirectory, crypto.randomUUID()))
+          # so setting TMPDIR would be ignored. RUNNER_TEMP defaults to
+          # /home/runner/work/_temp, a sibling of the workspace mount and
+          # therefore still on the small root filesystem, while the workspace
+          # itself is on the 99 GB buildlv. Override it to the big volume so
+          # both restore and save have room:
+          #   run 47194727795 had 1.3 GB on / against a 2.6 GB sstate-cache
+          #   and died with "zstd: error 70 : Write error : No space left".
+          RUNNER_TEMP: ${{ github.workspace }}/.cache-tmp
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -975,6 +1002,21 @@ jobs:
             *) echo "::error::trove-classifiers resolved to $TCPV; needs 2026.1.14.14 (older lacks the Free Threading classifiers)"; exit 1 ;;
           esac
 
+          # gcc 15 defaults to C23, where `bool` is a keyword, so ofgwrite's
+          # `typedef int bool;` (flashcp.c:48) is a hard error:
+          #   error: 'bool' cannot be defined via 'typedef'
+          #   make: *** [<builtin>: flashcp.o] Error 1
+          # (run 47194727795). Our bbappend pins -std=gnu17. Assert it really
+          # reached the recipe, otherwise the build dies ~2.5 hours in.
+          bitbake -e ofgwrite > /tmp/bb-ofg.txt 2>/tmp/bb-ofg.err \
+            || { tail -n 60 /tmp/bb-ofg.err; echo "::error::bitbake -e ofgwrite failed"; exit 1; }
+          if ! grep -q -- '-std=gnu17' /tmp/bb-ofg.txt; then
+            echo "::error::ofgwrite CFLAGS does not contain -std=gnu17; flashcp.c will fail under gcc 15's default C23"
+            grep -m3 -E '^CFLAGS' /tmp/bb-ofg.txt || true
+            exit 1
+          fi
+          echo "ofgwrite CFLAGS carries -std=gnu17"
+
       - name: Build enigma2 package
         run: |
           set -e
@@ -1058,24 +1100,31 @@ jobs:
           find build/tmp -maxdepth 1 -type d \( -name 'work*' -o -name 'sysroots*' \) \
                -exec rm -rf {} + 2>/dev/null || true
 
-          # Clear stale per-run action caches that accumulate on / : the
-          # restored cache.tzst (1.17 GB) is extracted into RUNNER_TEMP and
-          # left behind, which is a large part of why root had only 512 MB
-          # free at save time.
+          # Clear stale action-cache staging dirs. The restored tarball lands
+          # in RUNNER_TEMP/<uuid>/cache.tzst, so a plain *.tzst glob misses
+          # it - that is exactly the bug that let 1.17 GB sit on / through a
+          # whole run. Remove the whole staging tree, and the UUID
+          # subdirectories left behind by earlier action steps.
+          rm -rf /home/runner/work/_temp/*/ 2>/dev/null || true
           rm -f /home/runner/work/_temp/*.tzst 2>/dev/null || true
+          # RUNNER_TEMP now points at the buildlv, so clear its leftovers too.
+          rm -rf "$GITHUB_WORKSPACE/.cache-tmp"/* 2>/dev/null || true
 
           echo '--- after ---'
           df -h / | tail -1
           du -sh sstate-cache 2>/dev/null || true
 
-          # Report loudly rather than pretending the cache was saved, but do
-          # NOT fail: the ipk is already in out/ and is what actually matters.
-          # The save writes its tarball to RUNNER_TEMP on /, and the observed
-          # snapshot compresses to ~1.2 GB, so require a 2 GB floor.
-          AVAIL_MB=$(df --block-size=1M --output=avail / | tail -1 | tr -d ' ')
-          echo "free on /: ${AVAIL_MB} MB"
-          if [ "$AVAIL_MB" -lt 2048 ]; then
-            MSG="only ${AVAIL_MB} MB free on / but Save sstate cache needs ~2 GB there for its tarball - this run's built tasks will be discarded and the next run must rebuild them (exactly what happened in run 47152864978)"
+          # The save stages its tarball under TMPDIR, which we now point at
+          # $GITHUB_WORKSPACE/.cache-tmp on the 99 GB buildlv. Check THAT
+          # filesystem, and only warn: the ipk is already in out/ and a red
+          # build for a cache problem would be misleading.
+          mkdir -p "$GITHUB_WORKSPACE/.cache-tmp"
+          AVAIL_MB=$(df --block-size=1M --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' ')
+          SSTATE_MB=$(du -sm sstate-cache 2>/dev/null | cut -f1)
+          echo "free on workspace volume: ${AVAIL_MB} MB (sstate-cache ${SSTATE_MB:-?} MB)"
+          NEED_MB=$(( ${SSTATE_MB:-0} + 1024 ))
+          if [ "$AVAIL_MB" -lt "$NEED_MB" ]; then
+            MSG="only ${AVAIL_MB} MB free on the workspace volume but sstate-cache is ${SSTATE_MB} MB and needs ${NEED_MB} MB for its tarball - this run's built tasks will be discarded and the next run must rebuild them"
             echo "::warning::${MSG}"
             {
               echo "### ⚠️ sstate cache at risk"
@@ -1129,6 +1178,18 @@ jobs:
 
       - name: Save sstate cache
         if: always()
+        env:
+          # Same as the restore step: actions/toolkit reads RUNNER_TEMP
+          # directly (cacheUtils.ts createTempDirectory), not TMPDIR, so
+          # this is the only way to move the staging area off the small
+          # root filesystem. This step has been failing with
+          #   zstd: error 70 : Write error : cannot write block :
+          #     No space left on device
+          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
+          # because RUNNER_TEMP (/home/runner/work/_temp) is on / (1.3 GB
+          # free) while sstate-cache is 2.6 GB, and buildlv - where the
+          # workspace lives - sits at 16 GB used out of 99 GB.
+          RUNNER_TEMP: ${{ github.workspace }}/.cache-tmp
         uses: actions/cache/save@v4
         with:
           path: |
