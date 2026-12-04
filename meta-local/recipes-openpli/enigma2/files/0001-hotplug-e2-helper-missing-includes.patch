@@ -1,0 +1,74 @@
+Add the missing #include lines that gcc 15 now requires.
+
+hotplug-e2-helper is a 2007-era tree (bdpoll.c is derived from
+hal-0.5.10's addon-storage.c). Under gcc 15 / C23, implicit function
+declarations are a hard error rather than a warning, so do_compile failed
+on three symbols whose headers were never included:
+
+  bdpoll.c:54:15:  error: implicit declaration of function 'isspace'
+  bdpoll.c:277:25: error: implicit declaration of function 'err'
+  hotplug.c:65:17: error: implicit declaration of function 'close'
+
+- 'isspace' needs <ctype.h>.
+- 'close' needs <unistd.h> in hotplug.c (bdpoll.c already had it).
+- 'err' is the real bug: it is neither declared nor defined anywhere in
+  this tree, and it is not the BSD err(3) either - the call sites pass a
+  format string and no status, e.g. err("%s: %s", device_file, ...).
+  Pre-C23 the call silently went through as an implicit declaration and
+  then linked against whatever symbol happened to resolve; there is no
+  err() in glibc, so the old object only worked because the call sites
+  were never exercised. Every call site logs and then returns (or breaks
+  out of the switch), so these are not fatal paths either - replace them
+  with fprintf(stderr, ...), which is what the code meant to do.
+
+Verified with gcc 15.2.0 against OpenPLi/hotplug-e2-helper master: both
+bdpoll.c and hotplug.c go from 3 errors to 0, produce no
+implicit-function-declaration warnings at all, and link successfully.
+
+--- a/bdpoll.c
++++ b/bdpoll.c
+@@ -20,6 +20,7 @@
+     51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+ 
++#include <ctype.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
+@@ -274,7 +275,7 @@
+ 			fd = open(device_file, O_RDONLY | O_NONBLOCK);
+ 		}
+ 		if (fd < 0) {
+-			err("%s: %s", device_file, strerror(errno));
++			fprintf(stderr, "%s: %s\n", device_file, strerror(errno));
+ 			return false;
+ 		}
+ 
+@@ -322,7 +323,7 @@
+ 				}
+ 				break;
+ 			case -1:
+-				err("%s: CDROM_DRIVE_STATUS: %s", device_file, strerror(errno));
++				fprintf(stderr, "%s: CDROM_DRIVE_STATUS: %s\n", device_file, strerror(errno));
+ 				break;
+ 		}
+ 		close(fd);
+@@ -334,7 +335,7 @@
+ 			got_media = true;
+ 			close(fd);
+ 		} else {
+-			err("%s: %s", device_file, strerror(errno));
++			fprintf(stderr, "%s: %s\n", device_file, strerror(errno));
+ 			return false;
+ 		}
+ 	}
+--- a/hotplug.c
++++ b/hotplug.c
+@@ -6,6 +6,7 @@
+ #include <sys/un.h>
+ #include <netdb.h>
+ #include <fcntl.h>
++#include <unistd.h>
+ #include <string.h>
+ 
+ int main(int argc, char *argv[])

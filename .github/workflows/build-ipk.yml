@@ -511,6 +511,93 @@ jobs:
           print('rust-source path collision resolved')
           PY
 
+      - name: Fix meta-lts-mixins cargo CARGO_HOME for wrynose UNPACKDIR
+        run: |
+          set -e
+          cd openpli-oe-core
+          CC=meta-lts-mixins/classes-recipe/cargo_common.bbclass
+          test -f "$CC" || { echo "::error::$CC not found"; exit 1; }
+
+          # meta-lts-mixins (the scarthgap-rust-mixin layer, BBFILE_PRIORITY 6)
+          # shadows oe-core's cargo_common.bbclass (priority 5) with the
+          # SCARTHGAP copy, because the layer does:
+          #     BBPATH =. "${LAYERDIR}:"
+          # The scarthgap copy predates the wrynose ${UNPACKDIR} split and says
+          #     export CARGO_HOME = "${WORKDIR}/cargo_home"
+          # while wrynose's base.bbclass unpacks every SRC_URI entry into
+          # UNPACKDIR = ${WORKDIR}/sources, and bitbake's crate fetcher puts the
+          # vendored crates in <unpackdir>/cargo_home/bitbake.
+          #
+          # Result: cargo_common_do_configure creates an EMPTY
+          # ${WORKDIR}/cargo_home/bitbake, cargo is pointed at it via
+          #     [source.crates-io]
+          #     replace-with = "bitbake"
+          # and every crate lookup fails. That is exactly what happened in run
+          # 47239971009 for the only two cargo recipes in the graph:
+          #   python3-bcrypt-5.0.0          do_compile: no matching package
+          #       named `base64` found ... (which is replacing registry
+          #       `crates-io`)
+          #   python3-maturin-native-1.12.4 do_compile: no matching package
+          #       named `anyhow` found
+          # Both crates ARE declared in the -crates.inc SRC_URI and their
+          # tarballs were fetched; they were extracted somewhere cargo never
+          # looks.
+          #
+          # Upstream already fixed this: meta-lts-mixins branch wrynose/rust
+          # (commit c1bbed2) has BOTH
+          #     export CARGO_HOME = "${UNPACKDIR}/cargo_home"
+          #     workdir = d.getVar('UNPACKDIR')   # in cargo_common_do_patch_paths
+          # We do NOT switch to that branch: it also bumps Rust 1.98.1 ->
+          # 1.100.0, which would invalidate rust-native/cargo-native/
+          # rust-llvm-native in sstate and cost ~2 h of rebuild. Port just the
+          # two lines instead.
+          #
+          # These are the only two places the class hardcodes ${WORKDIR} for
+          # something the fetcher unpacks; every other ${WORKDIR} use is a
+          # build/registry cache, correct as-is. The rust-*/cargo-*/libstd-rs
+          # recipes override CARGO_HOME explicitly to ${WORKDIR}/cargo_home and
+          # set CARGO_DISABLE_BITBAKE_VENDORING = "1", so they are unaffected.
+          python3 - "$CC" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+
+          old_home = 'export CARGO_HOME = "${WORKDIR}/cargo_home"'
+          new_home = 'export CARGO_HOME = "${UNPACKDIR}/cargo_home"'
+          old_wd = "    workdir = d.getVar('WORKDIR')"
+          new_wd = "    workdir = d.getVar('UNPACKDIR')"
+
+          if new_home in s:
+              print('CARGO_HOME: already patched')
+          elif old_home in s:
+              s = s.replace(old_home, new_home, 1)
+              print('CARGO_HOME: patched to ${UNPACKDIR}')
+          else:
+              sys.exit('ERROR: CARGO_HOME anchor not found - upstream changed')
+
+          if new_wd in s:
+              print('do_patch_paths workdir: already patched')
+          elif old_wd in s:
+              s = s.replace(old_wd, new_wd, 1)
+              print('do_patch_paths workdir: patched to ${UNPACKDIR}')
+          else:
+              sys.exit('ERROR: cargo_common_do_patch_paths workdir anchor not found')
+
+          p.write_text(s)
+
+          final = p.read_text()
+          if old_home in final:
+              sys.exit('ERROR: old CARGO_HOME still present')
+          if old_wd in final:
+              sys.exit('ERROR: old workdir still present')
+          if new_home not in final or new_wd not in final:
+              sys.exit('ERROR: new anchors missing after write')
+          print('cargo_common UNPACKDIR compat verified')
+          PY
+
+          echo '--- CARGO_HOME / workdir after patch ---'
+          grep -n 'CARGO_HOME\|workdir = d.getVar' "$CC"
+
       - name: Fix gittag.bbclass for bitbake 2.20 (wrynose)
         run: |
           set -e
@@ -612,8 +699,12 @@ jobs:
           cp builder/meta-local/conf/layer.conf openpli-oe-core/meta-local/conf/layer.conf
           cp builder/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
+          cp builder/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend
           cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
+          cp builder/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
           # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
           # generically so newly added pins cannot be silently omitted.
           if [ -d builder/meta-local/recipes-multimedia ]; then
@@ -655,7 +746,10 @@ jobs:
             meta-local/recipes-core/glibc/glibc_2.%.bbappend \
             meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
             meta-local/recipes-openpli/enigma2/enigma2.bbappend \
-            meta-local/recipes-extended/ofgwrite/ofgwrite.bbappend
+            meta-local/recipes-extended/ofgwrite/ofgwrite.bbappend \
+            meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
+            meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
+            meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
           do
             test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
           done
