@@ -1024,11 +1024,45 @@ jobs:
           source "$BD/env.source"
           cd "$BD"
           du -sh sstate-cache 2>/dev/null || true
-          if time bitbake enigma2; then
+          # -k (--continue) is essential here, not cosmetic.
+          #
+          # Runs 5, 6 and 7 each spent ~3 hours and each surfaced exactly ONE
+          # failure (libudfread, urllib3, ofgwrite). bitbake stops the whole
+          # graph at the first failing task, so every run only ever reveals
+          # the single next problem - and rust-llvm-native alone takes ~2
+          # hours of that. At that rate the remaining ~1,181 untested tasks
+          # would take many more runs, i.e. days.
+          #
+          # With -k, bitbake finishes every task that does not depend on a
+          # failed one, so a single run reports ALL the remaining breakages
+          # at once. The run still fails (correctly) if anything failed, but
+          # we can fix several recipes per iteration instead of one.
+          #
+          # The exit status is preserved: bitbake returns non-zero if any
+          # task failed, so the failure handling below still runs.
+          # Tee the console so the failure summary can be parsed reliably
+          # (tmp/log/cooker/* is not guaranteed to exist or to be complete).
+          set +e
+          time bitbake -k enigma2 2>&1 | tee /tmp/bitbake.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
             echo "BUILD OK"
           else
-            rc=$?
             echo "::error::bitbake enigma2 failed (rc=$rc)"
+            # Enumerate EVERY failed task. This is the whole point of -k:
+            # one run should reveal all remaining breakages at once.
+            echo '=== all failed tasks ==='
+            grep -oE '^ERROR: Task \([^)]*\) failed with exit code' /tmp/bitbake.log \
+              | sed 's/^ERROR: Task (//; s/) failed with exit code$//' | sort -u || true
+            echo "failed task count: $(grep -cE '^ERROR: Task .* failed with exit code' /tmp/bitbake.log || true)"
+            echo '=== failed task logs (tail) ==='
+            for lg in $(find tmp/work -name 'log.do_compile*' -o -name 'log.do_configure*' -o -name 'log.do_install*' 2>/dev/null | xargs -r ls -t 2>/dev/null | head -25); do
+              if grep -qE 'error:' "$lg" 2>/dev/null; then
+                echo "--- $lg ---"
+                grep -nE 'error:|Error [0-9]|undefined reference|\*\*\*' "$lg" 2>/dev/null | head -8 || true
+              fi
+            done
             # Dump the real compiler error from config.log - the console tail
             # only shows "cannot compute suffix of object files", not the cause.
             echo '=== failed task config.log files ==='
