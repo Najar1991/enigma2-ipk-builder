@@ -757,6 +757,16 @@ jobs:
           echo '--- dvdauthor pin in build tree ---'
           cat openpli-oe-core/meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend
 
+          # The enigma2 append must still carry the __pycache__ flattening;
+          # automake 1.18.1 emits PEP3147 paths that enigma2 cannot import.
+          grep -q 'do_install:append:class-target' \
+            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
+            || { echo '::error::enigma2.bbappend lost the __pycache__ flatten step'; exit 1; }
+          grep -q 'name __pycache__' \
+            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
+            || { echo '::error::enigma2.bbappend flatten step no longer finds __pycache__'; exit 1; }
+          echo '--- enigma2 __pycache__ flatten present ---'
+
           # wrynose insane.bbclass fatals do_unpack when a recipe/class sets
           # S = "${WORKDIR}/git". The compat step rewrites those, so none must
           # survive anywhere in the meta layers (libdreamdvd died on this).
@@ -1184,6 +1194,44 @@ jobs:
             echo "::warning::deploy dir not found: $DEPLOY"
           fi
           for f in out/*.ipk out/*.deb; do [ -f "$f" ] || continue; sha256sum "$f"; done || true
+
+          # --- verify the shipped .pyc layout ---
+          # automake 1.18.1's lib/py-compile byte-compiles enigma2's
+          # install_PYTHON modules with importlib.util.cache_from_source, i.e.
+          # into __pycache__/*.cpython-314.pyc. enigma2 installs only
+          # StartEnigma.py as a source, so that layout leaves no importable
+          # module and the box dies with
+          #   ModuleNotFoundError: No module named 'Tools.Profile'
+          # The feed image (automake 1.16) ships 292 flat .pyc and no
+          # __pycache__; the enigma2.bbappend do_install:append restores that.
+          # Refuse to upload an ipk that regressed.
+          pyc_tmp=$(mktemp -d)
+          for f in out/enigma2_*.ipk; do
+            [ -f "$f" ] || continue
+            ( cd "$pyc_tmp" && ar x "$OLDPWD/$f" )
+            data=$(ls "$pyc_tmp"/data.tar.* 2>/dev/null | head -1)
+            [ -n "$data" ] || { echo "::error::no data.tar in $f"; exit 1; }
+            case "$data" in
+              *.zst) zstd -dc "$data" > "$pyc_tmp/d.tar" ;;
+              *.gz)  gzip -dc "$data" > "$pyc_tmp/d.tar" ;;
+              *)     cp "$data" "$pyc_tmp/d.tar" ;;
+            esac
+            total=$(tar tf "$pyc_tmp/d.tar" | grep -c '\.pyc$' || true)
+            cached=$(tar tf "$pyc_tmp/d.tar" | grep -c '__pycache__/.*\.pyc$' || true)
+            echo "ipk=$f total_pyc=$total in_pycache=$cached"
+            if [ "$cached" -ne 0 ]; then
+              echo "::error::$f ships $cached .pyc under __pycache__; enigma2 cannot import them (needs flat .pyc)"
+              exit 1
+            fi
+            if [ "$total" -lt 200 ]; then
+              echo "::error::$f has only $total .pyc; expected ~292 flat modules"
+              exit 1
+            fi
+            rm -f "$pyc_tmp"/* "$pyc_tmp/d.tar"
+          done
+          rm -rf "$pyc_tmp"
+          echo '--- pyc layout OK (flat, no __pycache__) ---'
+
           ls -la out/ || true
 
       - name: Free disk before caching
