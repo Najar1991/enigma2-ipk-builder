@@ -749,7 +749,8 @@ jobs:
             meta-local/recipes-extended/ofgwrite/ofgwrite.bbappend \
             meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
             meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
-            meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
+            meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
+            meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend
           do
             test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
           done
