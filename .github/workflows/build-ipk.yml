@@ -120,6 +120,15 @@ jobs:
                 build-enviroment/meta-local/recipes-local/enigma2/
           cp -v meta-local/recipes-local/enigma2/files/ram-timeshift-prs.patch \
                 build-enviroment/meta-local/recipes-local/enigma2/files/
+          cp -v meta-local/recipes-local/enigma2/files/egl-hisi-multibox.patch \
+                build-enviroment/meta-local/recipes-local/enigma2/files/
+          # EGL/GLES2 support for novaler4k: maxytec-mali-3798mv200 ships only
+          # libMali.so, with no EGL headers or pkg-config files, so configure's
+          # PKG_CHECK_MODULES([egl]/[glesv2]) fails and --with-egl hard-errors.
+          # This bbappend stages both (see the file's header for the details).
+          mkdir -p build-enviroment/meta-local/recipes-graphics/mali
+          cp -v meta-local/recipes-graphics/mali/maxytec-mali-3798mv200.bbappend \
+                build-enviroment/meta-local/recipes-graphics/mali/
           # Pin libdreamdvd to the exact revision shipped with OpenBh 6.0.005,
           # so enigma2's auto-generated runtime dependency matches the device.
           mkdir -p build-enviroment/meta-local/recipes-multimedia/libdreamdvd
@@ -266,6 +275,35 @@ jobs:
           else
             echo "OK: control run, no patch"
           fi
+
+          echo
+          echo "=== EGL backend assertions ==="
+          if [ "${{ inputs.machinebuild }}" = "novaler4k" ]; then
+            EGL_ENABLED=$(grep -m1 '^EGL_ENIGMA2_ENABLED=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
+            echo "EGL_ENIGMA2_ENABLED = ${EGL_ENABLED:-<unset>}"
+            [ "$EGL_ENABLED" = "1" ] || {
+              echo "::error::EGL_ENIGMA2_ENABLED is not 1 - enigma2.bbappend did not take effect"; exit 1; }
+            grep -q -- '--with-egl' /tmp/bb-e.txt || {
+              echo "::error::--with-egl is missing from EXTRA_OECONF"; exit 1; }
+            echo "$URI" | grep -q 'egl-hisi-multibox.patch' || {
+              echo "::error::egl-hisi-multibox.patch is not in enigma2 SRC_URI"; exit 1; }
+            if ! bitbake -e maxytec-mali-3798mv200 > /tmp/bb-mali.txt 2>/tmp/bb-mali.err; then
+              echo "::error::bitbake -e maxytec-mali-3798mv200 failed"
+              tail -60 /tmp/bb-mali.err || true
+              exit 1
+            fi
+            MALI_ENABLED=$(grep -m1 '^EGL_MALI_ENABLED=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
+            MALI_URI=$(grep -m1 '^SRC_URI=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
+            echo "EGL_MALI_ENABLED = ${MALI_ENABLED:-<unset>}"
+            echo "mali SRC_URI = $MALI_URI"
+            [ "$MALI_ENABLED" = "1" ] || {
+              echo "::error::mali bbappend did not enable the EGL header staging"; exit 1; }
+            echo "$MALI_URI" | grep -q 'hisi3798mv200-opengl-20200915.tar.gz' || {
+              echo "::error::EGL headers tarball is not in maxytec-mali SRC_URI"; exit 1; }
+            echo "OK: EGL headers + pkg-config will be staged"
+          else
+            echo "OK: machinebuild is not novaler4k, EGL path intentionally off"
+          fi
           echo "OK: SRCREV pinned"
 
       - name: Build enigma2 package
@@ -297,6 +335,62 @@ jobs:
           fi
           echo "--- collected ---"
           ls -la out/ || true
+
+      # The whole point of the EGL patch/bbappends is that the binary contains
+      # gEGLDC + HisiWindowProvider (GPU backend) and no gFBDC (framebuffer
+      # backend, which falls back to 720x576 for any 1440p skin). The shipped
+      # Novaler 6.0.005 binary has exactly this signature; fail fast here
+      # instead of shipping an ipk that silently still uses gFBDC.
+      - name: Verify EGL backend in the packaged enigma2 binary
+        if: ${{ always() && inputs.machinebuild == 'novaler4k' }}
+        run: |
+          set -euo pipefail
+          ipk=$(ls out/enigma2_*.ipk 2>/dev/null | head -n1 || true)
+          if [ -z "$ipk" ]; then
+            echo "::warning::no enigma2 ipk was produced - skipping the EGL backend check"
+            exit 0
+          fi
+
+          work=$(mktemp -d)
+          cd "$work"
+          echo "=== extracting $ipk ==="
+          ar x "$GITHUB_WORKSPACE/$ipk"
+          data=$(ls data.tar.* | head -n1)
+          tar -xf "$data"
+
+          bin=$(find . -type f -path '*/usr/bin/enigma2' | head -n1 || true)
+          [ -n "$bin" ] || bin=$(find . -type f -name enigma2 | head -n1 || true)
+          if [ -z "$bin" ]; then
+            echo "::error::enigma2 binary not found inside $ipk"
+            exit 1
+          fi
+          echo "binary: $bin"
+          file "$bin" || true
+
+          # UPX is applied at image time, not by the recipe, but be robust.
+          if file "$bin" | grep -qi 'UPX'; then
+            if ! command -v upx >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq upx-ucl >/dev/null
+            fi
+            upx -d -o /tmp/enigma2.plain "$bin" >/dev/null
+            bin=/tmp/enigma2.plain
+          fi
+
+          strings -a "$bin" > /tmp/e2.strings
+          egl=$(grep -c 'gEGLDC' /tmp/e2.strings || true)
+          hisi=$(grep -c 'HisiWindowProvider' /tmp/e2.strings || true)
+          fb=$(grep -c 'gFBDC' /tmp/e2.strings || true)
+          echo "gEGLDC=$egl  HisiWindowProvider=$hisi  gFBDC=$fb"
+          if [ "$egl" -eq 0 ] || [ "$hisi" -eq 0 ]; then
+            echo "::error::EGL backend missing: expected gEGLDC and HisiWindowProvider in the enigma2 binary"
+            exit 1
+          fi
+          if [ "$fb" -ne 0 ]; then
+            echo "::error::Framebuffer backend still present (gFBDC): EGL was not enabled"
+            exit 1
+          fi
+          echo "OK: GPU/EGL backend (gEGLDC + HisiWindowProvider, no gFBDC) is in the package"
 
       # Save even when the build failed: toolchain/native tasks completed
       # before enigma2's compile error are still valid and reusable.
