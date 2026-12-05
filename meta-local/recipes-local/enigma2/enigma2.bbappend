@@ -58,7 +58,9 @@ EGL_ENIGMA2_ENABLED = "${@bb.utils.contains('MACHINEBUILD', d.getVar('EGL_ENIGMA
 SRC_URI += "${@'file://egl-hisi-multibox.patch' if d.getVar('EGL_ENIGMA2_ENABLED') == '1' else ''}"
 
 DEPENDS:append = " ${@'virtual/egl virtual/libgles2' if d.getVar('EGL_ENIGMA2_ENABLED') == '1' else ''}"
-RDEPENDS:${PN}:append = " ${@'virtual/egl virtual/libgles2' if d.getVar('EGL_ENIGMA2_ENABLED') == '1' else ''}"
+# Do not add virtual/egl or virtual/libgles2 to RDEPENDS: these are build-time
+# virtual targets. The Mali library's SONAME is libMali.so, so normal shlibdeps
+# scanning records the concrete runtime package automatically when needed.
 
 # The recipe's EXTRA_OECONF only passes --with-egl when "e2egl" is in
 # MACHINE_FEATURES, which upstream never sets for novaler4k. Pass it directly
