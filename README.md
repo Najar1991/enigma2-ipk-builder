@@ -1,8 +1,16 @@
-# enigma2 ipk builder — RAM timeshift + Precise Recovery System
+# OpenBH 6.0.005 enigma2 IPK builder — RAM timeshift + PRS
 
-Builds **only** the `enigma2` package (`.ipk`) for OpenBh 6.0 / `novaler4k`,
-carrying the two upstream PRs that were merged on 2026-11-22 and later dropped
-from the branch history:
+Builds **only** the `enigma2` package (`.ipk`) for OpenBH 6.0.005 / `novaler4k`.
+Builds run on GitHub Actions; nothing is installed, flashed, or rebooted
+automatically.
+
+> **This `main` branch is the OpenBH build.** The separate OpenPLi Wrynose /
+> `multibox` recipe and workflow are on `openpli-rambuffer`. Do not mix their
+> sources, pins, or patches. See
+> [KNOWN-GOOD-BUILDS.md](KNOWN-GOOD-BUILDS.md) for both validated targets.
+
+This carries the two upstream PRs that were merged on 2026-11-22 and later
+dropped from the branch history:
 
 - [BlackHole/enigma2#155](https://github.com/BlackHole/enigma2/pull/155) — Precise Recovery System (PRS)
 - [BlackHole/enigma2#156](https://github.com/BlackHole/enigma2/pull/156) — RAM (in-memory) timeshift
@@ -28,7 +36,10 @@ binary links against the same libraries the box already runs.
 
 ## Running it
 
-Actions → **Build enigma2 ipk (RAM timeshift + PRS)** → Run workflow.
+In GitHub, select **Actions → Build enigma2 ipk (RAM timeshift + PRS)** and run
+the workflow from `main`, keeping the pinned defaults above. The workflow builds
+an IPK artifact only; it does not install it. Do not use local BitBake for this
+build, and do not treat its OpenBH package as interchangeable with OpenPLi.
 
 Set `skip_patch: true` for a control run that produces a stock 6.0.005 package —
 useful to prove the toolchain works before attributing any failure to the patch.
@@ -42,6 +53,9 @@ would generate a dependency on git233, while OpenBh 6.0.005 / the device feed
 only has git228. The pin makes the built `.ipk` dependency match what the box
 already has, so no manual repacking of the control file is needed.
 
-Install on the box with `opkg install --force-reinstall <file>.ipk`.
-**Keep the working firmware zip on hand first** — a bad `enigma2` binary means a
-black screen and a USB reflash.
+## OpenPLi build
+
+The known-good OpenPLi target is separate: Wrynose, `multibox`, its own pinned
+enigma2/library revisions, and both the RAM/PRS and MixAudio timeshift-sync
+patches. Its workflow and recipe are on `openpli-rambuffer`; consult the
+known-good build record instead of copying OpenBH settings into it.
