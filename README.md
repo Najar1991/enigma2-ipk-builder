@@ -1,47 +1,48 @@
-# enigma2 ipk builder — RAM timeshift + Precise Recovery System
+# OpenPLi Wrynose enigma2 IPK builder — RAM timeshift + PRS
 
-Builds **only** the `enigma2` package (`.ipk`) for OpenBh 6.0 / `novaler4k`,
-carrying the two upstream PRs that were merged on 2026-11-22 and later dropped
-from the branch history:
+Builds **only** the `enigma2` package for OpenPLi Wrynose on `multibox`
+(Novaler 4K / Multibox Twin). Builds run on GitHub Actions; nothing is installed,
+flashed, or rebooted automatically.
 
-- [BlackHole/enigma2#155](https://github.com/BlackHole/enigma2/pull/155) — Precise Recovery System (PRS)
-- [BlackHole/enigma2#156](https://github.com/BlackHole/enigma2/pull/156) — RAM (in-memory) timeshift
+> **This branch is the OpenPLi build.** The separate OpenBH 6.0.005 / `novaler4k`
+> recipe and workflow are on `main`. Do not mix their sources, pins, or patches.
+> See [KNOWN-GOOD-BUILDS.md](KNOWN-GOOD-BUILDS.md) for the validated revisions,
+> successful Actions runs, and artifact IDs for both targets.
 
-## Why a patch instead of a git pin
+## Validated OpenPLi build
 
-Both PRs report `merged: true`, but their commits are absent from
-`Python3.14`, `Python3.14-Dev`, `Python3.14-Dev0`, `Developer`, `master`,
-`Python3.13` and `Python3.12`. The branch was rewritten after the merge, so the
-code can only be reached through `refs/pull/156/head` (`1169b0bdac`), which is
-not guaranteed to survive. It is therefore carried here as a patch rebased onto
-`e7c063e19f` — the exact revision OpenBh 6.0.005 shipped with — so the resulting
-binary links against the same libraries the box already runs.
+The following exact combination completed successfully in GitHub Actions and
+was installed on the receiver:
 
-## Pinned inputs
-
-| item | value |
+| Input | Pinned value |
 |---|---|
-| build-enviroment | `b624360e5217787b8ef089575182f6a1fdd2d4e5` (2026-10-24) |
-| enigma2 source | `e7c063e19f765cff314380ea7fb3fbbf7043d4e8` (openbh 6.0.005) |
-| MACHINEBUILD | `novaler4k` → MACHINE `multibox` |
-| libdreamdvd | `6a2043e2ae8ad26e431a4fa3fbbbf9000b3f990f` (git228, matches device) |
+| MACHINE / DISTRO | `multibox` / `openpli` |
+| enigma2 | `91d32b5c2d4223e4b8f6410dac933bc04200c762` |
+| libdreamdvd | `02a0e7cb0c37f98fbbaae087f7f5c010c5c7c9a3` |
+| oe-core / meta-openembedded | `wrynose` |
+| BitBake | `2.20` |
+| OpenPLi core | `scarthgap`, commit `6532db69c52c019169a5488bfd5fcd67815655f7` |
+| RAM timeshift + PRS patch | `meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch` |
+| MixAudio timeshift-sync API patch | `meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch` |
 
-## Running it
+The receiver validation confirmed RAM timeshift/PRS and Pause inside MixAudio
+work. Keep the MixAudio API patch: upstream RAM timeshift alone does not expose
+the methods MixAudio needs through the Python service interface.
 
-Actions → **Build enigma2 ipk (RAM timeshift + PRS)** → Run workflow.
+## Build again
 
-Set `skip_patch: true` for a control run that produces a stock 6.0.005 package —
-useful to prove the toolchain works before attributing any failure to the patch.
+In GitHub, select **Actions → Build OpenPLi Wrynose enigma2 ipk (RAM timeshift + PRS)**
+and run it from the `openpli-rambuffer` branch. Keep the pinned defaults above;
+`skip_patch` is only for a deliberate control build without the RAM/PRS patch.
 
-## Output
+The workflow produces an IPK artifact only. It does not install it. Do not use
+local BitBake for this build. Before installing a future package, verify the
+artifact and its target; do not assume an OpenBH package is interchangeable with
+OpenPLi.
 
-`enigma2-ipk-novaler4k-<run_id>` artifact containing `enigma2_*.ipk`.
+## OpenBH build
 
-The `libdreamdvd` pin is important: the stock recipe uses `${AUTOREV}` and
-would generate a dependency on git233, while OpenBh 6.0.005 / the device feed
-only has git228. The pin makes the built `.ipk` dependency match what the box
-already has, so no manual repacking of the control file is needed.
-
-Install on the box with `opkg install --force-reinstall <file>.ipk`.
-**Keep the working firmware zip on hand first** — a bad `enigma2` binary means a
-black screen and a USB reflash.
+The known-good OpenBH target is separate: OpenBH 6.0.005, `novaler4k`, its own
+pinned build environment, enigma2 source revision, and RAM/PRS patch. The
+OpenBH workflow and recipe are on `main`; consult the known-good build record
+rather than copying OpenPLi settings into it.
