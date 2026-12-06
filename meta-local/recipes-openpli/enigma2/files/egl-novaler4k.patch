@@ -306,10 +306,10 @@ index 0000000..890c75a
 +static gEGLDCAutoInit init_gEGLDC_custom;
 diff --git a/lib/gdi/egl/gegldc.cpp b/lib/gdi/egl/gegldc.cpp
 new file mode 100644
-index 0000000..3af310b
+index 0000000..5673e3e
 --- /dev/null
 +++ b/lib/gdi/egl/gegldc.cpp
-@@ -0,0 +1,4017 @@
+@@ -0,0 +1,4021 @@
 +#include <unistd.h>
 +#include <algorithm>
 +#include <cmath>
@@ -3658,7 +3658,9 @@ index 0000000..3af310b
 +		eDebug("[gEGLDC] HDR tone curve: ignoring out-of-range values white=%.1f gamma=%.2f", white_nits, gamma);
 +		return false;
 +	}
-+	if (m_tone_lut_tex && m_tone_kind == 0 && white_nits == m_tone_white_nits && gamma == m_tone_gamma)
++	if (m_tone_lut_tex && m_tone_kind == 0 &&
++		std::fabs(white_nits - m_tone_white_nits) < 1e-6f &&
++		std::fabs(gamma - m_tone_gamma) < 1e-6f)
 +		return true;
 +
 +	unsigned char lut[256];
@@ -3684,7 +3686,9 @@ index 0000000..3af310b
 +		eDebug("[gEGLDC] HDR tone curve: ignoring out-of-range HLG values white signal=%.2f gamma=%.2f", white_signal, gamma);
 +		return false;
 +	}
-+	if (m_tone_lut_tex && m_tone_kind == 1 && white_signal == m_tone_white_nits && gamma == m_tone_gamma)
++	if (m_tone_lut_tex && m_tone_kind == 1 &&
++		std::fabs(white_signal - m_tone_white_nits) < 1e-6f &&
++		std::fabs(gamma - m_tone_gamma) < 1e-6f)
 +		return true;
 +
 +	unsigned char lut[256];
