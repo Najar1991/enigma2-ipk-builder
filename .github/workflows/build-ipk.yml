@@ -134,6 +134,15 @@ jobs:
           mkdir -p build-enviroment/meta-local/recipes-multimedia/libdreamdvd
           cp -v meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_git.bbappend \
                 build-enviroment/meta-local/recipes-multimedia/libdreamdvd/
+          # Match the device's libtuxtxt revision too. Otherwise enigma2 links
+          # against a newer AUTOREV library and opkg rejects the resulting IPK.
+          # Scope the pin to this image/machine so other distro builds keep
+          # their upstream tuxtxt source and revision.
+          if [ "${{ inputs.distro }}" = "openbh" ] && [ "${{ inputs.machinebuild }}" = "novaler4k" ]; then
+            mkdir -p build-enviroment/meta-local/recipes-multimedia/tuxtxt
+            cp -v meta-local/recipes-multimedia/tuxtxt/libtuxtxt.bbappend \
+                  build-enviroment/meta-local/recipes-multimedia/tuxtxt/
+          fi
           mkdir -p build-enviroment/meta-local/recipes-core/zlib/files
           cp -v meta-local/recipes-core/zlib/zlib_%.bbappend \
                 build-enviroment/meta-local/recipes-core/zlib/
@@ -304,6 +313,21 @@ jobs:
           else
             echo "OK: machinebuild is not novaler4k, EGL path intentionally off"
           fi
+
+          if [ "${{ inputs.distro }}" = "openbh" ] && [ "${{ inputs.machinebuild }}" = "novaler4k" ]; then
+            echo
+            echo "=== device-compatible libtuxtxt pin ==="
+            if ! bitbake -e libtuxtxt > /tmp/bb-tuxtxt.txt 2>/tmp/bb-tuxtxt.err; then
+              echo "::error::bitbake -e libtuxtxt failed"
+              tail -60 /tmp/bb-tuxtxt.err || true
+              exit 1
+            fi
+            TUXTXT_REV=$(grep -m1 '^SRCREV=' /tmp/bb-tuxtxt.txt | cut -d'"' -f2 || true)
+            echo "libtuxtxt SRCREV = $TUXTXT_REV"
+            [ "$TUXTXT_REV" = "9319ad4058f259b0e9a7bf4501aa990fd673f678" ] || {
+              echo "::error::libtuxtxt pin did not take effect - IPK dependencies would not match the device"; exit 1; }
+            echo "OK: libtuxtxt matches OpenBh 6.0.005 (git91)"
+          fi
           echo "OK: SRCREV pinned"
 
       - name: Build enigma2 package
@@ -358,6 +382,20 @@ jobs:
           data=$(ls data.tar.* | head -n1)
           tar -xf "$data"
 
+          if [ "${{ inputs.distro }}" = "openbh" ]; then
+            control=$(ls control.tar.* | head -n1)
+            tar -xOf "$control" ./control > /tmp/e2.control
+            for dep in libtuxtxt0 libtuxtxt32bpp0; do
+              expected="$dep (>= 2.0+git91+9319ad40+9319ad4058)"
+              grep -F "$expected" /tmp/e2.control >/dev/null || {
+                echo "::error::Dependency mismatch: expected '$expected' in the packaged enigma2 control metadata"
+                grep '^Depends:' /tmp/e2.control || true
+                exit 1
+              }
+            done
+            echo "OK: runtime dependencies match the device's libtuxtxt git91 packages"
+          fi
+
           bin=$(find . -type f -path '*/usr/bin/enigma2' | head -n1 || true)
           [ -n "$bin" ] || bin=$(find . -type f -name enigma2 | head -n1 || true)
           if [ -z "$bin" ]; then
@@ -367,12 +405,13 @@ jobs:
           echo "binary: $bin"
           file "$bin" || true
 
-          # UPX is applied at image time, not by the recipe, but be robust.
-          if file "$bin" | grep -qi 'UPX'; then
-            if ! command -v upx >/dev/null 2>&1; then
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq upx-ucl >/dev/null
-            fi
+          # file(1) does not always identify UPX-packed ARM binaries. Test the
+          # binary with UPX itself before reading strings from the packed data.
+          if ! command -v upx >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq upx-ucl >/dev/null
+          fi
+          if upx -t "$bin" >/dev/null 2>&1; then
             upx -d -o /tmp/enigma2.plain "$bin" >/dev/null
             bin=/tmp/enigma2.plain
           fi
@@ -391,6 +430,20 @@ jobs:
             exit 1
           fi
           echo "OK: GPU/EGL backend (gEGLDC + HisiWindowProvider, no gFBDC) is in the package"
+
+      # The cache archive is created on the same runner disk. Remove the large
+      # temporary build tree after collecting the packages so cache creation
+      # cannot fail with "No space left on device"; sstate-cache is outside tmp.
+      - name: Free build space before cache save
+        if: always()
+        env:
+          BD: ${{ steps.resolve.outputs.dir }}
+        run: |
+          if [ -n "${BD:-}" ] && [ -d "$BD/tmp" ]; then
+            du -sh "$BD/tmp" 2>/dev/null || true
+            rm -rf -- "$BD/tmp"
+          fi
+          df -h /
 
       # Save even when the build failed: toolchain/native tasks completed
       # before enigma2's compile error are still valid and reusable.
