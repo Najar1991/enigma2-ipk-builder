@@ -142,6 +142,10 @@ jobs:
             mkdir -p build-enviroment/meta-local/recipes-multimedia/tuxtxt
             cp -v meta-local/recipes-multimedia/tuxtxt/libtuxtxt.bbappend \
                   build-enviroment/meta-local/recipes-multimedia/tuxtxt/
+            # libtuxtxt32bpp0 comes from the separate tuxtxt-enigma2 recipe;
+            # pin it too or the packaged dependency set stays asymmetric.
+            cp -v meta-local/recipes-multimedia/tuxtxt/tuxtxt-enigma2.bbappend \
+                  build-enviroment/meta-local/recipes-multimedia/tuxtxt/
           fi
           mkdir -p build-enviroment/meta-local/recipes-core/zlib/files
           cp -v meta-local/recipes-core/zlib/zlib_%.bbappend \
@@ -327,6 +331,16 @@ jobs:
             [ "$TUXTXT_REV" = "9319ad4058f259b0e9a7bf4501aa990fd673f678" ] || {
               echo "::error::libtuxtxt pin did not take effect - IPK dependencies would not match the device"; exit 1; }
             echo "OK: libtuxtxt matches OpenBh 6.0.005 (git91)"
+            if ! bitbake -e tuxtxt-enigma2 > /tmp/bb-tuxtxt32.txt 2>/tmp/bb-tuxtxt32.err; then
+              echo "::error::bitbake -e tuxtxt-enigma2 failed"
+              tail -60 /tmp/bb-tuxtxt32.err || true
+              exit 1
+            fi
+            TUXTXT32_REV=$(grep -m1 '^SRCREV=' /tmp/bb-tuxtxt32.txt | cut -d'"' -f2 || true)
+            echo "tuxtxt-enigma2 SRCREV = $TUXTXT32_REV"
+            [ "$TUXTXT32_REV" = "9319ad4058f259b0e9a7bf4501aa990fd673f678" ] || {
+              echo "::error::tuxtxt-enigma2 pin did not take effect - libtuxtxt32bpp0 dependency would not match the device"; exit 1; }
+            echo "OK: tuxtxt-enigma2 (libtuxtxt32bpp0) matches OpenBh 6.0.005 (git91)"
           fi
           echo "OK: SRCREV pinned"
 
