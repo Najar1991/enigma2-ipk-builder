@@ -83,6 +83,37 @@ SRC_URI += "file://mixaudio-timeshift-sync.patch"
 # produced and what the running image has, so the shipped layout matches the
 # feed's structure. do_install:append runs after autotools_do_install's
 # `oe_runmake DESTDIR=${D} install`, i.e. after the byte-compilation.
+#
+# ---------------------------------------------------------------------------
+# Mali EGL backend for the Novaler Multibox 4K (MACHINE=multibox only).
+#
+# OpenPLi's enigma2 only ships the framebuffer backend (gFBDC), which accepts
+# just 720x576/1280x720/1920x1080 canvases and falls back to 720x576 otherwise,
+# so 2560x1440 (WQHD/"2K") skins render oversized and clipped. OpenBH proves
+# this Hi3798MV200 + Mali-450 hardware should instead render through
+# gEGLDC + HisiWindowProvider + libMali.so, scaling the skin canvas into the
+# fixed 1080p framebuffer window.
+#
+# egl-novaler4k.patch is a scoped backport of that backend onto the pinned
+# OpenPLi source (lib/gdi/egl + the glue in grc/font/gpixmap/fb and the GUI
+# rectangle paths). It was verified to apply cleanly after
+# ram-timeshift-prs.patch and mixaudio-timeshift-sync.patch (no shared files).
+# The matching Mali headers/pkg-config staging lives in
+# meta-local/recipes-bsp/mali/maxytec-mali-multibox.bbappend; this append adds
+# the build-time virtual/egl + virtual/libgles2 dependencies and --with-egl.
+# Scoped to MACHINE=multibox so every other machine keeps the stock backend.
+# ---------------------------------------------------------------------------
+EGL_OPENPLI_ENABLED = "${@'1' if d.getVar('MACHINE') == 'multibox' else '0'}"
+
+SRC_URI:append = " ${@'file://egl-novaler4k.patch' if d.getVar('EGL_OPENPLI_ENABLED') == '1' else ''}"
+
+DEPENDS:append = " ${@'virtual/egl virtual/libgles2' if d.getVar('EGL_OPENPLI_ENABLED') == '1' else ''}"
+# virtual/egl + virtual/libgles2 are build-time targets only. The concrete
+# runtime package (maxytec-mali-multibox, SONAME libMali.so) is recorded by
+# normal shlibdeps scanning; never list the virtual names in RDEPENDS.
+
+EXTRA_OECONF:append = " ${@'--with-egl' if d.getVar('EGL_OPENPLI_ENABLED') == '1' else ''}"
+
 do_install:append:class-target() {
 	pyroot="${D}${libdir}/enigma2/python"
 	if [ -d "$pyroot" ]; then

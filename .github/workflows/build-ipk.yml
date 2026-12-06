@@ -707,6 +707,14 @@ jobs:
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch
           cp builder/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
+          cp builder/meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch
+          # EGL/GLES headers + pkg-config staging for the multibox Mali driver.
+          if [ -d builder/meta-local/recipes-bsp ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-bsp
+            cp -a builder/meta-local/recipes-bsp/. \
+                  openpli-oe-core/meta-local/recipes-bsp/
+          fi
           # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
           # generically so newly added pins cannot be silently omitted.
           if [ -d builder/meta-local/recipes-multimedia ]; then
@@ -753,6 +761,8 @@ jobs:
             meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
             meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
             meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
+            meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch \
+            meta-local/recipes-bsp/mali/maxytec-mali-multibox.bbappend \
             meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend \
             meta-local/recipes-devtools/python/python3-uv-build_0.10.%.bbappend
           do
@@ -1091,6 +1101,27 @@ jobs:
             echo "$URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::patch missing from SRC_URI"; exit 1; }
             echo "$URI" | grep -q 'mixaudio-timeshift-sync.patch' || { echo "::error::mixaudio patch missing from SRC_URI"; exit 1; }
           fi
+
+          # Mali EGL backend assertions (multibox only). Fail here, minutes in,
+          # rather than after a full build that silently kept gFBDC.
+          if [ "${{ inputs.machine }}" = "multibox" ]; then
+            echo '--- EGL backend assertions ---'
+            echo "$URI" | grep -q 'egl-novaler4k.patch' || { echo "::error::egl-novaler4k.patch missing from enigma2 SRC_URI"; exit 1; }
+            grep -q -- '--with-egl' /tmp/bb-e.txt || { echo "::error::--with-egl missing from enigma2 EXTRA_OECONF"; exit 1; }
+            EGL_ENABLED=$(grep -m1 '^EGL_OPENPLI_ENABLED=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
+            echo "EGL_OPENPLI_ENABLED=$EGL_ENABLED"
+            [ "$EGL_ENABLED" = "1" ] || { echo "::error::EGL_OPENPLI_ENABLED is not 1 - enigma2.bbappend did not take effect"; exit 1; }
+            bitbake -e maxytec-mali-multibox > /tmp/bb-mali.txt 2>/tmp/bb-mali.err \
+              || { tail -n 60 /tmp/bb-mali.err; echo "::error::bitbake -e maxytec-mali-multibox failed"; exit 1; }
+            MALI_ENABLED=$(grep -m1 '^EGL_MALI_ENABLED=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
+            MALI_URI=$(grep -m1 '^SRC_URI=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
+            echo "EGL_MALI_ENABLED=$MALI_ENABLED"
+            echo "mali SRC_URI=$MALI_URI"
+            [ "$MALI_ENABLED" = "1" ] || { echo "::error::mali bbappend did not enable EGL header staging"; exit 1; }
+            echo "$MALI_URI" | grep -q 'hisi3798mv200-opengl-20200915.tar.gz' \
+              || { echo "::error::EGL headers tarball missing from maxytec-mali-multibox SRC_URI"; exit 1; }
+            echo 'OK: EGL backend queued (gEGLDC + HisiWindowProvider)'
+          fi
           bitbake -e libdreamdvd > /tmp/bb-ddvd.txt 2>/tmp/bb-ddvd.err || { tail -n 80 /tmp/bb-ddvd.err; exit 1; }
           DDREV=$(grep -m1 '^SRCREV=' /tmp/bb-ddvd.txt | cut -d'"' -f2)
           echo "libdreamdvd SRCREV=$DDREV"
@@ -1280,6 +1311,55 @@ jobs:
           done
           rm -rf "$api_tmp"
           echo '--- MixAudio timeshift API OK ---'
+
+          # --- verify the Mali EGL backend actually reached the binary ---
+          # Same signature as OpenBH's shipped binary: gEGLDC +
+          # HisiWindowProvider present, gFBDC absent, linked to libMali.so.
+          # file(1) misses UPX on ARM, so test with upx itself first.
+          if [ "${{ inputs.machine }}" = "multibox" ]; then
+            egl_ipk=$(ls out/enigma2_*.ipk 2>/dev/null | head -n1 || true)
+            if [ -n "$egl_ipk" ]; then
+              egl_tmp=$(mktemp -d)
+              ( cd "$egl_tmp" && ar x "$OLDPWD/$egl_ipk" )
+              egl_control=$(ls "$egl_tmp"/control.tar.* 2>/dev/null | head -1)
+              tar -xOf "$egl_control" ./control > "$egl_tmp/control" 2>/dev/null || true
+              grep -q 'maxytec-mali' "$egl_tmp/control" \
+                || { echo "::error::enigma2 ipk does not depend on the Mali driver package"; grep '^Depends:' "$egl_tmp/control" || true; exit 1; }
+              egl_data=$(ls "$egl_tmp"/data.tar.* 2>/dev/null | head -1)
+              case "$egl_data" in
+                *.zst) zstd -dc "$egl_data" > "$egl_tmp/d.tar" ;;
+                *.gz)  gzip -dc "$egl_data" > "$egl_tmp/d.tar" ;;
+                *)     cp "$egl_data" "$egl_tmp/d.tar" ;;
+              esac
+              tar xf "$egl_tmp/d.tar" -C "$egl_tmp"
+              egl_bin=$(find "$egl_tmp" -type f -path '*/usr/bin/enigma2' | head -n1)
+              [ -n "$egl_bin" ] || { echo "::error::enigma2 binary not found inside $egl_ipk"; exit 1; }
+              if ! command -v upx >/dev/null 2>&1; then
+                sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl >/dev/null
+              fi
+              if upx -t "$egl_bin" >/dev/null 2>&1; then
+                upx -d -o "$egl_tmp/enigma2.plain" "$egl_bin" >/dev/null
+                egl_bin="$egl_tmp/enigma2.plain"
+              fi
+              strings -a "$egl_bin" > "$egl_tmp/e2.strings"
+              egl_n=$(grep -c 'gEGLDC' "$egl_tmp/e2.strings" || true)
+              hisi_n=$(grep -c 'HisiWindowProvider' "$egl_tmp/e2.strings" || true)
+              fb_n=$(grep -c 'gFBDC' "$egl_tmp/e2.strings" || true)
+              echo "EGL check: gEGLDC=$egl_n HisiWindowProvider=$hisi_n gFBDC=$fb_n"
+              if [ "$egl_n" -eq 0 ] || [ "$hisi_n" -eq 0 ]; then
+                echo "::error::EGL backend missing from the packaged binary (gEGLDC/HisiWindowProvider not found)"
+                exit 1
+              fi
+              if [ "$fb_n" -ne 0 ]; then
+                echo "::error::framebuffer backend still present (gFBDC): EGL was not enabled"
+                exit 1
+              fi
+              rm -rf "$egl_tmp"
+              echo '--- Mali EGL backend OK (gEGLDC + HisiWindowProvider, no gFBDC) ---'
+            else
+              echo "::warning::no enigma2 ipk produced; skipping EGL binary check"
+            fi
+          fi
 
           ls -la out/ || true
 
