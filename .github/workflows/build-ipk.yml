@@ -421,13 +421,26 @@ jobs:
 
           # file(1) does not always identify UPX-packed ARM binaries. Test the
           # binary with UPX itself before reading strings from the packed data.
-          if ! command -v upx >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq upx-ucl >/dev/null
+          # Ubuntu 22.04's apt upx-ucl is 3.96, which silently fails to test
+          # UPX 4.x-packed ARM binaries (run 47707037286: upx -t failed, so
+          # strings read the packed payload as zeros and the check reported a
+          # false "EGL backend missing" on a good binary). Install UPX 4.2.4
+          # from the GitHub release when the system upx cannot test this file.
+          if ! { command -v upx >/dev/null 2>&1 && upx -t "$bin" >/dev/null 2>&1; }; then
+            if curl -fsSL --max-time 90 -o /tmp/upx424.tar.xz \
+                 https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-amd64_linux.tar.xz \
+               && tar -xJf /tmp/upx424.tar.xz -C /tmp \
+               && sudo cp /tmp/upx-4.2.4-amd64_linux/upx /usr/local/bin/upx; then
+              hash -r || true
+              echo "installed UPX 4.2.4: $(upx --version 2>/dev/null | head -n 1)"
+            else
+              echo "::warning::UPX 4.2.4 download failed, falling back to apt upx-ucl"
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq upx-ucl >/dev/null || true
+            fi
           fi
-          if upx -t "$bin" >/dev/null 2>&1; then
-            upx -d -o /tmp/enigma2.plain "$bin" >/dev/null
-            bin=/tmp/enigma2.plain
+          if upx -t "$bin" >/dev/null 2>&1 || upx -d -o /tmp/enigma2.plain "$bin" >/dev/null 2>&1; then
+            [ -f /tmp/enigma2.plain ] && bin=/tmp/enigma2.plain
           fi
 
           strings -a "$bin" > /tmp/e2.strings
