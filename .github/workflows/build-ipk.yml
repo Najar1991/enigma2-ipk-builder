@@ -1,9 +1,11 @@
-name: Build OpenPLi Wrynose enigma2 ipk (RAM timeshift + PRS)
+name: Build OpenPLi Wrynose enigma2 ipk (DmxCSA + RAM timeshift + PRS)
 
 # Builds only enigma2 for OpenPLi Wrynose / multibox (Novaler 4K / Multibox Twin).
 # Base: oe-core/bitbake/meta-openembedded wrynose (Python 3.14.10 / glibc 2.43 ABI),
 # plus OpenPLi scarthgap meta-openpli and required BSP layers.
-# Output: enigma2_*.ipk artifact. Nothing is installed/flashed.
+# Output: enigma2_*.ipk + dmxcsa_*.ipk artifacts. Nothing is installed/flashed.
+# DmxCSA (kernel descrambler) replaces SoftCSA: install the dmxcsa ipk
+# alongside enigma2 and reboot so the module loads at boot.
 
 on:
   workflow_dispatch:
@@ -701,6 +703,8 @@ jobs:
              openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
           cp builder/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend
+          cp builder/meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch \
+             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch
           cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
              openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
           cp builder/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
@@ -714,6 +718,12 @@ jobs:
             mkdir -p openpli-oe-core/meta-local/recipes-bsp
             cp -a builder/meta-local/recipes-bsp/. \
                   openpli-oe-core/meta-local/recipes-bsp/
+          fi
+          # Kernel module recipes (dmxcsa prebuilt .ko + init script).
+          if [ -d builder/meta-local/recipes-kernel ]; then
+            mkdir -p openpli-oe-core/meta-local/recipes-kernel
+            cp -a builder/meta-local/recipes-kernel/. \
+                  openpli-oe-core/meta-local/recipes-kernel/
           fi
           # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
           # generically so newly added pins cannot be silently omitted.
@@ -761,6 +771,8 @@ jobs:
             meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
             meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
             meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
+            meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch \
+            meta-local/recipes-kernel/dmxcsa/dmxcsa_2.0.bb \
             meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch \
             meta-local/recipes-bsp/mali/maxytec-mali-multibox.bbappend \
             meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend \
@@ -1097,6 +1109,7 @@ jobs:
           echo "SRCREV=$SRCREV"
           echo "SRC_URI=$URI"
           test "$SRCREV" = "${{ inputs.enigma2_srcrev }}" || { echo "::error::SRCREV mismatch"; exit 1; }
+          echo "$URI" | grep -q 'dmxcsa-kernel-descrambler.patch' || { echo "::error::dmxcsa patch missing from SRC_URI"; exit 1; }
           if [ "${{ inputs.skip_patch }}" != "true" ]; then
             echo "$URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::patch missing from SRC_URI"; exit 1; }
             echo "$URI" | grep -q 'mixaudio-timeshift-sync.patch' || { echo "::error::mixaudio patch missing from SRC_URI"; exit 1; }
@@ -1185,13 +1198,13 @@ jobs:
           # Tee the console so the failure summary can be parsed reliably
           # (tmp/log/cooker/* is not guaranteed to exist or to be complete).
           set +e
-          time bitbake -k enigma2 2>&1 | tee /tmp/bitbake.log
+          time bitbake -k enigma2 dmxcsa 2>&1 | tee /tmp/bitbake.log
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -eq 0 ]; then
             echo "BUILD OK"
           else
-            echo "::error::bitbake enigma2 failed (rc=$rc)"
+            echo "::error::bitbake enigma2/dmxcsa failed (rc=$rc)"
             # Enumerate EVERY failed task. This is the whole point of -k:
             # one run should reveal all remaining breakages at once.
             echo '=== all failed tasks ==='
@@ -1225,8 +1238,8 @@ jobs:
           mkdir -p out
           DEPLOY="openpli-oe-core/${BD}/tmp/deploy"
           if [ -n "${BD:-}" ] && [ -d "$DEPLOY" ]; then
-            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) -printf '%10s  %p\n' | sort -k2 || true
-            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' \) -exec cp -v {} out/ \; || true
+            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' -o -name 'dmxcsa*.ipk' -o -name 'kernel-module-dmxcsa*.ipk' \) -printf '%10s  %p\n' | sort -k2 || true
+            find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' -o -name 'dmxcsa*.ipk' -o -name 'kernel-module-dmxcsa*.ipk' \) -exec cp -v {} out/ \; || true
           else
             echo "::warning::deploy dir not found: $DEPLOY"
           fi
@@ -1360,6 +1373,52 @@ jobs:
               echo "::warning::no enigma2 ipk produced; skipping EGL binary check"
             fi
           fi
+
+          # --- verify the DmxCSA kernel descrambler shipped ---
+          # The enigma2 binary must carry the /sys/module/dmxcsa status
+          # client, the SoftCSANotify module must be in the ipk, and the
+          # dmxcsa module ipk must contain the .ko + init script.
+          dmx_tmp=$(mktemp -d)
+          for f in out/enigma2_*.ipk; do
+            [ -f "$f" ] || continue
+            case "$f" in *-dbg*|*-dev*|*-src*|*-meta*|*fonts*) continue ;; esac
+            ( cd "$dmx_tmp" && ar x "$OLDPWD/$f" )
+            data=$(ls "$dmx_tmp"/data.tar.* 2>/dev/null | head -1)
+            [ -n "$data" ] || { echo "::error::no data.tar in $f"; exit 1; }
+            case "$data" in
+              *.zst) zstd -dc "$data" > "$dmx_tmp/d.tar" ;;
+              *.gz)  gzip -dc "$data" > "$dmx_tmp/d.tar" ;;
+              *)     cp "$data" "$dmx_tmp/d.tar" ;;
+            esac
+            tar xf "$dmx_tmp/d.tar" -C "$dmx_tmp"
+            grep -q 'Components/SoftCSANotify.pyc' <(tar tf "$dmx_tmp/d.tar") \
+              || { echo "::error::$f is missing Components/SoftCSANotify.pyc (dmxcsa patch not applied?)"; exit 1; }
+            dmx_bin=$(find "$dmx_tmp" -type f -path '*/usr/bin/enigma2' | head -n1)
+            [ -n "$dmx_bin" ] || { echo "::error::enigma2 binary not found inside $f"; exit 1; }
+            if command -v upx >/dev/null 2>&1 && upx -t "$dmx_bin" >/dev/null 2>&1; then
+              upx -d -o "$dmx_tmp/enigma2.plain" "$dmx_bin" >/dev/null
+              dmx_bin="$dmx_tmp/enigma2.plain"
+            fi
+            strings -a "$dmx_bin" | grep -q '/sys/module/dmxcsa/active' \
+              || { echo "::error::$f binary has no dmxcsa status client (/sys/module/dmxcsa/active missing)"; exit 1; }
+            echo "ipk=$f DmxCSA client + SoftCSANotify present"
+            rm -rf "$dmx_tmp"/* "$dmx_tmp"/.??* 2>/dev/null || true
+          done
+          dmx_ipk=$(ls out/kernel-module-dmxcsa*.ipk out/dmxcsa_*.ipk 2>/dev/null | head -n1 || true)
+          [ -n "$dmx_ipk" ] || { echo "::error::no dmxcsa kernel-module ipk in out/"; ls -la out/; exit 1; }
+          rm -rf "$dmx_tmp"/* 2>/dev/null || true
+          ( cd "$dmx_tmp" && ar x "$OLDPWD/$dmx_ipk" )
+          data=$(ls "$dmx_tmp"/data.tar.* 2>/dev/null | head -1)
+          case "$data" in
+            *.zst) zstd -dc "$data" > "$dmx_tmp/d.tar" ;;
+            *.gz)  gzip -dc "$data" > "$dmx_tmp/d.tar" ;;
+            *)     cp "$data" "$dmx_tmp/d.tar" ;;
+          esac
+          tar tf "$dmx_tmp/d.tar" | grep -q 'modules/.*/extra/dmxcsa.ko' \
+            || { echo "::error::$dmx_ipk has no dmxcsa.ko for this kernel"; tar tf "$dmx_tmp/d.tar"; exit 1; }
+          echo "ipk=$dmx_ipk dmxcsa.ko present"
+          rm -rf "$dmx_tmp"
+          echo '--- DmxCSA OK (enigma2 client + kernel module ipk) ---'
 
           ls -la out/ || true
 

@@ -7,6 +7,18 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # which is why the plain pin resolved to AUTOINC in run 46766948953.
 SRCREV:pn-enigma2 = "91d32b5c2d4223e4b8f6410dac933bc04200c762"
 
+# DmxCSA: replace the userspace SoftCSA descrambler (libdvbcsa in
+# csaengine/csasession/servicedvbsoftdecoder, CWs via OSCam DVBAPI
+# protocol 3) with the in-kernel dmxcsa module, following the OpenATV
+# 8.0-next series (WXbet PR #4093), adapted to this tree. The module
+# itself ships from meta-local/recipes-kernel/dmxcsa (prebuilt .ko for
+# the multibox 4.4.176 kernel) and only needs loading at boot; enigma2
+# watches /sys/module/dmxcsa and shows CW-delay events. Without the
+# module the box simply has no software descrambler.
+# Must apply BEFORE ram-timeshift-prs.patch (rebased for the removed
+# descrambler: RAM timeshift now records the kernel-descrambled stream).
+SRC_URI += "file://dmxcsa-kernel-descrambler.patch"
+
 # RAM timeshift + Precise Recovery System (Nov 2026), clean patch on top of SRCREV.
 SRC_URI += "file://ram-timeshift-prs.patch"
 
