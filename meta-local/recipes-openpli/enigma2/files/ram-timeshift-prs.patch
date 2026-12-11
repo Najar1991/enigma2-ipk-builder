@@ -1244,14 +1244,13 @@ index c3578917d..ea62a975a 100644
  service_libenigma_service_a_SOURCES += \
 diff --git a/lib/service/eramserviceplay.cpp b/lib/service/eramserviceplay.cpp
 new file mode 100644
-index 000000000..9f8811646
+index 000000000..603df84b5
 --- /dev/null
 +++ b/lib/service/eramserviceplay.cpp
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,314 @@
 +#include "eramserviceplay.h"
 +#include <algorithm>
 +#include <lib/base/cfile.h>
-+#include <lib/dvb/csasession.h>
 +#include <unistd.h>
 +
 +DEFINE_REF(eRamServicePlay);
