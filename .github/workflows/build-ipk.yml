@@ -1428,8 +1428,25 @@ jobs:
             echo "ipk=$f DmxCSA client + SoftCSANotify present"
             rm -rf "$dmx_tmp"/* "$dmx_tmp"/.??* 2>/dev/null || true
           done
-          dmx_ipk=$(ls out/kernel-module-dmxcsa*.ipk out/dmxcsa_*.ipk 2>/dev/null | head -n1 || true)
-          [ -n "$dmx_ipk" ] || { echo "::error::no dmxcsa kernel-module ipk in out/"; ls -la out/; exit 1; }
+          # The .ko lives in the kernel-module-* ipk; the init script in
+          # the plain dmxcsa ipk (kernel-module-split). Pick them by
+          # name - `ls <both> | head -1` used to grab dmxcsa_*.ipk
+          # first (alphabetical) and fail the .ko check on it.
+          kmod_ipk=$(ls out/kernel-module-dmxcsa*.ipk 2>/dev/null | head -n1 || true)
+          [ -n "$kmod_ipk" ] || { echo "::error::no kernel-module-dmxcsa ipk in out/"; ls -la out/; exit 1; }
+          dmx_ipk=$(ls out/dmxcsa_*.ipk 2>/dev/null | head -n1 || true)
+          [ -n "$dmx_ipk" ] || { echo "::error::no dmxcsa (init script) ipk in out/"; ls -la out/; exit 1; }
+          rm -rf "$dmx_tmp"/* 2>/dev/null || true
+          ( cd "$dmx_tmp" && ar x "$OLDPWD/$kmod_ipk" )
+          data=$(ls "$dmx_tmp"/data.tar.* 2>/dev/null | head -1)
+          case "$data" in
+            *.zst) zstd -dc "$data" > "$dmx_tmp/d.tar" ;;
+            *.gz)  gzip -dc "$data" > "$dmx_tmp/d.tar" ;;
+            *)     cp "$data" "$dmx_tmp/d.tar" ;;
+          esac
+          tar tf "$dmx_tmp/d.tar" | grep -q 'modules/.*/extra/dmxcsa.ko' \
+            || { echo "::error::$kmod_ipk has no dmxcsa.ko for this kernel"; tar tf "$dmx_tmp/d.tar"; exit 1; }
+          echo "ipk=$kmod_ipk dmxcsa.ko present"
           rm -rf "$dmx_tmp"/* 2>/dev/null || true
           ( cd "$dmx_tmp" && ar x "$OLDPWD/$dmx_ipk" )
           data=$(ls "$dmx_tmp"/data.tar.* 2>/dev/null | head -1)
@@ -1438,9 +1455,9 @@ jobs:
             *.gz)  gzip -dc "$data" > "$dmx_tmp/d.tar" ;;
             *)     cp "$data" "$dmx_tmp/d.tar" ;;
           esac
-          tar tf "$dmx_tmp/d.tar" | grep -q 'modules/.*/extra/dmxcsa.ko' \
-            || { echo "::error::$dmx_ipk has no dmxcsa.ko for this kernel"; tar tf "$dmx_tmp/d.tar"; exit 1; }
-          echo "ipk=$dmx_ipk dmxcsa.ko present"
+          tar tf "$dmx_tmp/d.tar" | grep -q 'etc/init.d/dmxcsa' \
+            || { echo "::error::$dmx_ipk has no init script (etc/init.d/dmxcsa)"; tar tf "$dmx_tmp/d.tar"; exit 1; }
+          echo "ipk=$dmx_ipk init script present"
           rm -rf "$dmx_tmp"
           echo '--- DmxCSA OK (enigma2 client + kernel module ipk) ---'
 
