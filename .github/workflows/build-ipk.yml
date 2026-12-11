@@ -42,6 +42,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 360
 
     steps:
@@ -72,7 +75,7 @@ jobs:
           # 8192 leaves ~8 GB minus ~3 GB of packages, i.e. ~5 GB, which
           # holds a 2.6 GB tarball with headroom. buildlv goes from 99 GB to
           # ~95 GB and only ever uses ~16 GB, so this costs nothing real.
-          root-reserve-mb: 8192
+          root-reserve-mb: 16384
           temp-reserve-mb: 512
           swap-size-mb: 4096
           remove-dotnet: 'true'
@@ -976,42 +979,63 @@ jobs:
           tail -n 60 "$BD/conf/bblayers.conf"
           tail -n 30 "$BD/conf/local.conf"
 
-      - name: Restore sstate cache
+      - name: Restore sstate (artifact, cross-branch)
         id: sstate
         env:
-          # actions/toolkit's createTempDirectory() reads RUNNER_TEMP
-          # DIRECTLY (verified in packages/cache/src/internal/cacheUtils.ts:
-          #   let tempDirectory = process.env['RUNNER_TEMP'] || ''
-          #   const dest = path.join(tempDirectory, crypto.randomUUID()))
-          # so setting TMPDIR would be ignored. RUNNER_TEMP defaults to
-          # /home/runner/work/_temp, a sibling of the workspace mount and
-          # therefore still on the small root filesystem, while the workspace
-          # itself is on the 99 GB buildlv. Override it to the big volume so
-          # both restore and save have room:
-          #   run 47194727795 had 1.3 GB on / against a 2.6 GB sstate-cache
-          #   and died with "zstd: error 70 : Write error : No space left".
-          RUNNER_TEMP: ${{ github.workspace }}/.cache-tmp
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            openpli-oe-core/sstate-cache
-          # Do NOT cache downloads/ — it is many GB of tarballs and caused
-          # the runner to run out of disk mid-build (40 MB left, tar failed).
-          # Sources are re-fetched from the network (fast); sstate-cache alone
-          # is enough to avoid rebuilding the toolchain.
-          # Primary key includes github.run_id so every run SAVES a fresh cache
-          # (actions/cache/save refuses to overwrite an existing key — with a
-          # fixed -v1 key the cache froze after the first run and all newly
-          # built tasks were lost; see runs 46783720834/46787464430).
-          # restore-keys deliberately have NO run_id/sha, so every run restores
-          # the most recent cache and the toolchain is never rebuilt.
-          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
-          restore-keys: |
-            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
-            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-
-            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1
-            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-
-            sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The sstate snapshot travels as a workflow ARTIFACT, not via
+          # actions/cache. Three reasons, all measured in Dec 2026 runs:
+          #  1. actions/cache is scoped to the branch that wrote it, so a
+          #     run on any other branch (e.g. a feature branch) can never
+          #     restore it - restore missed instantly on dmxcsa-openpli.
+          #  2. actions/cache stages its tarball on / (/home/runner/work/
+          #     _temp), where maximize-build-space leaves ~1.3 GB free;
+          #     packing a 2.6 GB sstate died with zstd ENOSPC in runs
+          #     47421631368, 47667641847 and 47707064376 alike, and the
+          #     step still reported success (warning only).
+          #  3. Artifacts are repo-wide: the newest sstate artifact from
+          #     ANY branch's run can be downloaded here, and the upload
+          #     streams straight from the buildlv workspace volume.
+          set -u
+          DEST="$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache"
+          mkdir -p "$GITHUB_WORKSPACE/openpli-oe-core"
+          API="https://api.github.com/repos/${{ github.repository }}/actions/artifacts?name=sstate-openpli-${{ inputs.machine }}&per_page=100"
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API" > /tmp/sstate-artifacts.json || true
+          ART_ID=$(python3 - <<'PY'
+          import json
+          try:
+              arts = json.load(open('/tmp/sstate-artifacts.json')).get('artifacts', [])
+          except Exception:
+              arts = []
+          arts = [a for a in arts if not a.get('expired')]
+          arts.sort(key=lambda a: a.get('created_at', ''), reverse=True)
+          print(arts[0]['id'] if arts else '')
+          PY
+          )
+          if [ -z "$ART_ID" ]; then
+            echo "::warning::no sstate artifact found - this run builds cold (toolchain included)"
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+            { echo "### sstate restore: no artifact yet (cold build)"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "downloading sstate artifact $ART_ID ..."
+          ZIP_URL=$(curl -s -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$ART_ID/zip") || true
+          if [ -z "$ZIP_URL" ] || ! curl -sL "$ZIP_URL" -o "$GITHUB_WORKSPACE/sstate-artifact.zip"; then
+            echo "::warning::sstate artifact download failed - cold build"
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf "$GITHUB_WORKSPACE/sstate-restore"
+          mkdir -p "$GITHUB_WORKSPACE/sstate-restore"
+          unzip -q -o "$GITHUB_WORKSPACE/sstate-artifact.zip" -d "$GITHUB_WORKSPACE/sstate-restore"
+          tar -xf "$GITHUB_WORKSPACE/sstate-restore/sstate.tar" -C "$GITHUB_WORKSPACE/openpli-oe-core"
+          rm -rf "$GITHUB_WORKSPACE/sstate-restore" "$GITHUB_WORKSPACE/sstate-artifact.zip"
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          du -sh "$DEST" || true
+          { echo "### sstate restore: artifact $ART_ID"; du -sh "$DEST" || true; } >> "$GITHUB_STEP_SUMMARY"
+          echo '--- sstate restored from artifact ---'
 
       - name: Verify recipe/patch
         run: |
@@ -1498,76 +1522,90 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Prune old sstate caches
+      - name: Pack sstate for artifact store
         if: always()
-        continue-on-error: true
+        run: |
+          # Pack on the buildlv workspace volume - never on / (see the
+          # restore step for why actions/cache tar staging kept dying
+          # with ENOSPC while / had only 1.3 GB free).
+          if [ ! -d openpli-oe-core/sstate-cache ]; then
+            echo "::warning::no sstate-cache directory; nothing to pack"
+            exit 0
+          fi
+          tar -cf "$GITHUB_WORKSPACE/sstate.tar" -C "$GITHUB_WORKSPACE/openpli-oe-core" sstate-cache
+          du -sh "$GITHUB_WORKSPACE/sstate.tar"
+
+      - name: Upload sstate artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sstate-openpli-${{ inputs.machine }}
+          path: sstate.tar
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - name: Prune old sstate artifacts and legacy caches
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # GitHub keeps at most 10 GB of actions caches per repository. Each
-          # sstate snapshot is ~1.2 GB, so only ~8 fit. When the limit is hit
-          # every new save fails ("Unable to reserve cache") and each run
-          # silently restarts from whatever snapshot last fitted - runs 4 and
-          # 5 both lost ~3300 newly built tasks this way.
-          # Keep the newest snapshot (the one with the most built state) and
-          # drop the rest, so the save at the end of this run has room.
+          # Keep only the newest sstate artifact (plus any legacy
+          # actions/cache snapshots, best effort). The delete API needs
+          # the job-level permissions above (actions: write); without
+          # them it returns 403 - count ONLY 204s as pruned so a future
+          # permission problem is visible in the log instead of being
+          # silently counted as success (the old step counted 403s).
           set -u
-          API="https://api.github.com/repos/${{ github.repository }}/actions/caches?per_page=100"
-          curl -sS -H "Authorization: token $GH_TOKEN" "$API" > /tmp/caches.json || exit 0
-          python3 - <<'PY' > /tmp/victims.txt
+          # --- artifacts: keep newest sstate-openpli-<machine> ---
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts?name=sstate-openpli-${{ inputs.machine }}&per_page=100" \
+            > /tmp/sstate-artifacts.json || true
+          python3 - <<'PY' > /tmp/artifact-victims.txt
           import json
           try:
-              cs = json.load(open('/tmp/caches.json')).get('actions_caches', [])
+              arts = json.load(open('/tmp/sstate-artifacts.json')).get('artifacts', [])
           except Exception:
-              raise SystemExit(0)
-          mine = [c for c in cs if c['key'].startswith('sstate-openpli-wrynose-')]
-          if len(mine) <= 1:
-              raise SystemExit(0)
-          mine.sort(key=lambda c: c['created_at'], reverse=True)
-          keep = mine[0]
-          # Keep the newest, plus anything under 6 GB only if it is newer than
-          # the newest; simplest correct policy: keep exactly one.
-          for c in mine[1:]:
-              print(c['id'])
+              arts = []
+          arts = [a for a in arts if not a.get('expired')]
+          arts.sort(key=lambda a: a.get('created_at', ''), reverse=True)
+          for a in arts[1:]:
+              print(a['id'])
           PY
           n=0
           while read -r id; do
             [ -n "$id" ] || continue
-            code=$(curl -sS -X DELETE -H "Authorization: token $GH_TOKEN" \
+            code=$(curl -sS -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                   "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$id" \
+                   -o /dev/null -w '%{http_code}') || true
+            if [ "$code" = "204" ]; then n=$((n+1)); echo "deleted artifact $id -> $code"; else echo "::warning::artifact delete $id returned $code (kept)"; fi
+          done < /tmp/artifact-victims.txt
+          echo "pruned $n old sstate artifact(s)"
+          # --- legacy actions/cache snapshots: best effort cleanup ---
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/caches?per_page=100" \
+            > /tmp/caches.json || true
+          python3 - <<'PY' > /tmp/cache-victims.txt
+          import json
+          try:
+              cs = json.load(open('/tmp/caches.json')).get('actions_caches', [])
+          except Exception:
+              cs = []
+          mine = [c for c in cs if c['key'].startswith('sstate-openpli-wrynose-')]
+          mine.sort(key=lambda c: c['created_at'], reverse=True)
+          for c in mine:
+              print(c['id'])
+          PY
+          m=0
+          while read -r id; do
+            [ -n "$id" ] || continue
+            code=$(curl -sS -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
                    "https://api.github.com/repos/${{ github.repository }}/actions/caches/$id" \
                    -o /dev/null -w '%{http_code}') || true
-            echo "pruned cache $id -> $code"
-            n=$((n+1))
-          done < /tmp/victims.txt
-          echo "pruned $n old sstate snapshot(s)"
-
-      - name: Save sstate cache
-        if: always()
-        env:
-          # Same as the restore step: actions/toolkit reads RUNNER_TEMP
-          # directly (cacheUtils.ts createTempDirectory), not TMPDIR, so
-          # this is the only way to move the staging area off the small
-          # root filesystem. This step has been failing with
-          #   zstd: error 70 : Write error : cannot write block :
-          #     No space left on device
-          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
-          # because RUNNER_TEMP (/home/runner/work/_temp) is on / (1.3 GB
-          # free) while sstate-cache is 2.6 GB, and buildlv - where the
-          # workspace lives - sits at 16 GB used out of 99 GB.
-          RUNNER_TEMP: ${{ github.workspace }}/.cache-tmp
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            openpli-oe-core/sstate-cache
-          # downloads/ excluded (see restore step) - it is the main cause
-          # of the runner running out of disk when caching large trees.
-          # actions/cache/restore outputs cache-primary-key = the key it
-          # MATCHED (an old run_id), so saving under it fails with
-          # "Unable to reserve cache" and the cache never grows. Compute a
-          # fresh key here from the current run so each run ADDS its newly
-          # built tasks while restore-keys above still pull in everything
-          # built by all previous runs.
-          key: sstate-openpli-wrynose-${{ inputs.machine }}-${{ inputs.distro }}-${{ inputs.enigma2_srcrev }}-v1-${{ github.run_id }}
+            if [ "$code" = "204" ]; then m=$((m+1)); echo "deleted legacy cache $id -> $code"; else echo "::warning::legacy cache delete $id returned $code (kept, will expire)"; fi
+          done < /tmp/cache-victims.txt
+          echo "pruned $m legacy cache snapshot(s)"
+          { echo "### sstate prune: artifacts deleted=$n legacy caches deleted=$m"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build report
         if: always()

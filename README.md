@@ -68,6 +68,30 @@ local BitBake for this build. Before installing a future package, verify the
 artifact and its target; do not assume an OpenBH package is interchangeable with
 OpenPLi.
 
+## Build cache (sstate)
+
+The BitBake sstate directory is transported between runs as a workflow
+**artifact** named `sstate-openpli-<machine>` (a plain tar of
+`openpli-oe-core/sstate-cache`, retention 14 days, newest one kept), not via
+`actions/cache`. The cache service was measured failing in three ways in the
+December 2026 runs (47421631368, 47667641847, 47707064376):
+
+- saves died with `zstd: error 70 ... No space left on device` because the
+  cache tarball is staged on `/`, where the disk-space maximizer leaves only
+  ~1.3 GB free — while the step still reported success;
+- the prune step's cache deletions returned 403 (token lacked
+  `actions: write`) and were nevertheless counted as pruned;
+- actions/cache is scoped to the branch that wrote it, so runs on any other
+  branch can never restore it.
+
+The artifact route streams straight from the workspace volume, is visible
+from every branch, and restores the newest snapshot regardless of which
+branch produced it. The first run on a workflow without a prior
+`sstate-openpli-*` artifact still builds cold; every following run restores
+the snapshot and only rebuilds what changed. Legacy `sstate-openpli-wrynose-*`
+actions/cache snapshots are deleted best-effort by the prune step and
+otherwise expire on their own.
+
 ## OpenBH build
 
 The known-good OpenBH target is separate: OpenBH 6.0.005, `novaler4k`, its own
