@@ -21,7 +21,7 @@ on:
       enigma2_srcrev:
         description: 'enigma2 git rev to build'
         required: true
-        default: '91d32b5c2d4223e4b8f6410dac933bc04200c762'
+        default: '99f9db9641f0fe2f5e571d63efe758722fd472f4'
       libdreamdvd_srcrev:
         description: 'libdreamdvd git rev (device/Wrynose compatible)'
         required: true

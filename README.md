@@ -42,7 +42,7 @@ was installed on the receiver:
 | Input | Pinned value |
 |---|---|
 | MACHINE / DISTRO | `multibox` / `openpli` |
-| enigma2 | `91d32b5c2d4223e4b8f6410dac933bc04200c762` |
+| enigma2 | `99f9db9641f0fe2f5e571d63efe758722fd472f4` |
 | libdreamdvd | `02a0e7cb0c37f98fbbaae087f7f5c010c5c7c9a3` |
 | oe-core / meta-openembedded | `wrynose` |
 | BitBake | `2.20` |
