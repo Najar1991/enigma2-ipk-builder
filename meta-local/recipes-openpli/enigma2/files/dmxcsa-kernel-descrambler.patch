@@ -3315,10 +3315,10 @@ index de44fc1c2..ea6be9e89 100644
  	RESULT startPID(int pid);
 diff --git a/lib/dvb/dmxcsastatus.cpp b/lib/dvb/dmxcsastatus.cpp
 new file mode 100644
-index 000000000..c2adfda83
+index 000000000..45e8e1504
 --- /dev/null
 +++ b/lib/dvb/dmxcsastatus.cpp
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +#include <fcntl.h>
 +#include <linux/netlink.h>
 +#include <stdlib.h>
@@ -3355,6 +3355,7 @@ index 000000000..c2adfda83
 +	struct sockaddr_nl sa = {};
 +	sa.nl_family = AF_NETLINK;
 +	sa.nl_groups = 1;	// The events the kernel sends itself.
++	sa.nl_pid = 0x80000000u | ((unsigned int)getpid() & 0x7fffffffu);	// Own port id - Components.Netlink binds (getpid(), -1) here
 +	m_uevent_fd = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
 +	if (m_uevent_fd >= 0 && ::bind(m_uevent_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0)
 +	{
