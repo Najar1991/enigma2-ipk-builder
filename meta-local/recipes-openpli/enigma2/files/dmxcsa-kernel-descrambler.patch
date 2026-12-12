@@ -3584,6 +3584,17 @@ index c6c4471e6..37c1ed765 100644
  	};
  
  	/* deprecated interface */
+diff --git a/lib/python/Components/Makefile.am b/lib/python/Components/Makefile.am
+index 119ca2bba..953d49d0b 100644
+--- a/lib/python/Components/Makefile.am
++++ b/lib/python/Components/Makefile.am
+@@ -20,5 +20,5 @@
+ 	Opkg.py SelectionList.py Scanner.py SystemInfo.py PackageInfo.py \
+ 	Task.py Console.py ResourceManager.py TuneTest.py \
+ 	Keyboard.py Sensors.py FanControl.py HdmiCec.py RcModel.py \
+-	Netlink.py InputHotplug.py \
++	Netlink.py InputHotplug.py SoftCSANotify.py \
+ 	ImportChannels.py  PowerOffTimer.py
 diff --git a/lib/python/Components/SoftCSANotify.py b/lib/python/Components/SoftCSANotify.py
 new file mode 100644
 index 000000000..50977072a
