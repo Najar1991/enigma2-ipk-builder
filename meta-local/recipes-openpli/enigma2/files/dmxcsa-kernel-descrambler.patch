@@ -1,11 +1,14 @@
-DmxCSA kernel descrambler for OpenPLi enigma2 (multibox, SRCREV 91d32b5).
+DmxCSA kernel descrambler for OpenPLi enigma2 (multibox, SRCREV 99f9db9).
 
 Replaces the userspace SoftCSA descrambler (csaengine/csasession/
 servicedvbsoftdecoder, libdvbcsa, OSCam DVBAPI protocol 3 CW delivery)
 with the in-kernel dmxcsa module, following the OpenATV 8.0-next series
 (WXbet PR #4093: "remove userspace descrambler" + "[dmxcsa] introduce the
 successor of SoftCSA"), adapted to OpenPLi and to the RAM-timeshift patch
-that this layer applies after it:
+that this layer applies after it.  Also carries the follow-up OpenATV
+DmxCSA fixes ported on 2026-12-17: prebuffer/Decoder start delay
+(43a541d7ac), dmxcsa on/off setting (fd8c7d8e8f), and CAHandler
+CMD_NOT_SELECTED on service removal (9dc8179da5):
 
   1. this patch (dmxcsa-kernel-descrambler.patch)
   2. ram-timeshift-prs.patch (rebased for the removed descrambler)
@@ -19,7 +22,7 @@ sIsSoftCSA keeps reporting "descrambled by software" for skins, now
 backed by eDMXCSAStatus on the kernel module.
 
 diff --git a/data/menu.xml b/data/menu.xml
-index 2ee77b62f..9830f71e4 100644
+index 2ee77b6..9830f71 100644
 --- a/data/menu.xml
 +++ b/data/menu.xml
 @@ -77,7 +77,7 @@
@@ -32,16 +35,18 @@ index 2ee77b62f..9830f71e4 100644
  			<item key="parental_setup" weight="15" level="0" text="Parental control"><screen module="ParentalControlSetup" screen="ParentalControlSetup"/></item>
  			<item key="factory_reset" weight="15" level="0" text="Factory reset"><screen module="FactoryReset" screen="FactoryReset"/></item>
 diff --git a/data/setup.xml b/data/setup.xml
-index 12642d47b..5b474037a 100644
+index 12642d4..0e5dde9 100644
 --- a/data/setup.xml
 +++ b/data/setup.xml
-@@ -275,17 +275,14 @@
+@@ -275,17 +275,16 @@
  		<item level="0" text="Show picons in channel selection list" description="Configure if service picons will be shown in the channel selection list.">config.usage.service_icon_enable</item>
  		<item level="0" text="Enable HDMI-CEC" description="When enabled, HDMI-CEC is enabled with standard configuration" requires="HasHDMI-CEC">config.hdmicec.enabled</item>
  	</setup>
 +	<setup key="SoftCSA" title="DmxCSA Settings">
-+		<item level="0" text="CW delay compensation" description="Compensates for descrambling keys (CW) that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a key came too late, up to five seconds. A fixed value delays every channel switch by that much instead. Takes effect with the next channel switch.">config.softcsa.playbackDelay</item>
-+		<item level="0" text="Show CW notifications" description="Shows a short message on screen when a descrambling key (CW) arrives too late or does not open the channel. The details are always written to the debug log.">config.softcsa.notifications</item>
++		<item level="0" text="Enable dmxcsa" description="When enabled, turn on the software descrambling of CSA-ALT services. Takes effect with the next channel switch.">config.softcsa.enabled</item>
++		<item level="0" conditional="config.softcsa.enabled.value" text="CW delay compensation" description="Compensates for descrambling keys (CW) that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a key came too late, up to five seconds. A fixed value delays every channel switch by that much instead. Takes effect with the next channel switch.">config.softcsa.playbackDelay</item>
++		<item level="0" conditional="config.softcsa.enabled.value" text="Decoder start delay" description="Select the delay to buffer descrambled data before starting playback. This can reduce AC3 audio dropouts by ensuring enough data is available when the decoder starts. Higher values are more stable but increase channel switch time.">config.softcsa.bufferTime</item>
++		<item level="0" conditional="config.softcsa.enabled.value" text="Show CW notifications" description="Shows a short message on screen when a descrambling key (CW) arrives too late or does not open the channel. The details are always written to the debug log.">config.softcsa.notifications</item>
 +	</setup>
  	<setup key="StreamRelay" title="Oscam Streamrelay">
  		<item level="0" text="Use streamrelay whitelist file" description="Choose whether to use the streamrelay_whitelist file. The whitelist file should be disabled if you are using softcsa.">config.streamrelay.useWhitelist</item>
@@ -58,7 +63,7 @@ index 12642d47b..5b474037a 100644
 -	</setup>
  </setupxml>
 diff --git a/lib/dvb/Makefile.inc b/lib/dvb/Makefile.inc
-index 8dd950871..40a64a8ba 100644
+index 8dd9508..40a64a8 100644
 --- a/lib/dvb/Makefile.inc
 +++ b/lib/dvb/Makefile.inc
 @@ -4,9 +4,6 @@ dvb_libenigma_dvb_a_SOURCES = \
@@ -99,7 +104,7 @@ index 8dd950871..40a64a8ba 100644
 +	dvb/fccdecoder.h \
 +	dvb/dmxcsastatus.h
 diff --git a/lib/dvb/cahandler.cpp b/lib/dvb/cahandler.cpp
-index 500be50d1..82f8c3b92 100644
+index 500be50..1dd7847 100644
 --- a/lib/dvb/cahandler.cpp
 +++ b/lib/dvb/cahandler.cpp
 @@ -1,7 +1,6 @@
@@ -191,23 +196,30 @@ index 500be50d1..82f8c3b92 100644
  			}
 -			else
 -				receivedTag[0] = receivedHeader[0];
--		}
--
+ 		}
+ 
 -		if (receivedLength < 4)
--		{
++		if (receivedLength)
+ 		{
 -			if (bytesAvailable() < 3) return;
 -			receivedLength += readBlock((char*)receivedTag + receivedLength, 4 - receivedLength);
 -			if (receivedLength < 4) return;
- 		}
- 
--		if (receivedTag[0] == 0x40 && receivedTag[1] == 0x10 && receivedTag[2] == 0x6F && receivedTag[3] == 0x86) // DVBAPI_CA_SET_DESCR (0x40106F86)
-+		if (receivedLength)
- 		{
--			if (!processCaSetDescrPacket()) return;
 +			if (bytesAvailable() < receivedLength) return;
 +			if (receivedValue) delete [] receivedValue;
 +			receivedValue = new unsigned char[receivedLength];
 +			if (readBlock((char*)receivedValue, receivedLength) < receivedLength) return;
+ 		}
+ 
+-		if (receivedTag[0] == 0x40 && receivedTag[1] == 0x10 && receivedTag[2] == 0x6F && receivedTag[3] == 0x86) // DVBAPI_CA_SET_DESCR (0x40106F86)
++		if (receivedValue)
+ 		{
+-			if (!processCaSetDescrPacket()) return;
++			/* the client message is complete, handle it */
++			clientTLVReceived(receivedTag, receivedLength, receivedValue);
++			/* prepare for a new message */
++			delete [] receivedValue;
++			receivedValue = NULL;
++			receivedTag[0] = 0;
  		}
 -		else if (receivedTag[0] == 0x40 && receivedTag[1] == 0x0C && receivedTag[2] == 0x6F && receivedTag[3] == 0x88) // DVBAPI_CA_SET_DESCR_MODE (0x400C6F88)
 -		{
@@ -239,9 +251,9 @@ index 500be50d1..82f8c3b92 100644
 -		receivedLength = 0;
 -		memset(receivedHeader, 0, 5);
 -		receivedTag[0] = 0;
--	}
--}
--
+ 	}
+ }
+ 
 -void ePMTClient::sendClientInfo()
 -{
 -	// Send CLIENT_INFO to request Protocol 3 from OSCam
@@ -261,9 +273,10 @@ index 500be50d1..82f8c3b92 100644
 -	eDebug("[ePMTClient] sendClientInfo");
 -	writeBlock((const char*)data, 14);
 -}
- 
+-
 -bool ePMTClient::processCaSetDescrPacket()
--{
++void ePMTClient::parseTLVObjects(unsigned char *data, int size)
+ {
 -	// CA_SET_DESCR packet structure (Protocol 3):
 -	// - adapter index: 1 byte
 -	// - ca_descr_t: index(4) + parity(4) + cw(8) = 16 bytes
@@ -291,8 +304,7 @@ index 500be50d1..82f8c3b92 100644
 -
 -		eServiceReferenceDVB service;
 -		if (parent->getServiceReference(service, serviceId) == 0)
-+		if (receivedValue)
- 		{
+-		{
 -			eDebug("[ePMTClient] CaSetDescr: Service %s", service.toString().c_str());
 -			eTraceNoNewLineStart("[ePMTClient] CaSetDescr: ServiceId %d, Parity %d, CW:", serviceId, descr.parity);
 -			for (int i = 0; i < 8; i++)
@@ -304,21 +316,14 @@ index 500be50d1..82f8c3b92 100644
 -			if (it != parent->m_service_caid.end())
 -				caid = it->second;
 -			parent->receivedCw(service, descr.parity, (const char*)descr.cw, caid, serviceId);
-+			/* the client message is complete, handle it */
-+			clientTLVReceived(receivedTag, receivedLength, receivedValue);
-+			/* prepare for a new message */
-+			delete [] receivedValue;
-+			receivedValue = NULL;
-+			receivedTag[0] = 0;
- 		}
+-		}
 -		return true;
- 	}
+-	}
 -	return false;
- }
- 
+-}
+-
 -bool ePMTClient::processServerInfoPacket()
-+void ePMTClient::parseTLVObjects(unsigned char *data, int size)
- {
+-{
 -	// SERVER_INFO packet structure (OSCam):
 -	// - protocol version: 2 bytes (network byte order)
 -	// - info string length: 1 byte
@@ -548,16 +553,16 @@ index 500be50d1..82f8c3b92 100644
 -		proc_path = "/proc/" + std::to_string(cred.pid) + "/comm";
 -		int fd = ::open(proc_path.c_str(), O_RDONLY | O_CLOEXEC);
 -		if (fd < 0)
-+	case 0x80: /* application / CA / resource */
-+		switch (tag[2])
- 		{
+-		{
 -			eDebug("[eDVBCAHandler] open(%s) failed: %m, treating as legacy client", proc_path.c_str());
 -			return false;
 -		}
 -		n = ::read(fd, exe_path, sizeof(exe_path) - 1);
 -		::close(fd);
 -		if (n <= 0)
--		{
++	case 0x80: /* application / CA / resource */
++		switch (tag[2])
+ 		{
 -			eDebug("[eDVBCAHandler] read(%s) failed: %m, treating as legacy client", proc_path.c_str());
 -			return false;
 -		}
@@ -806,7 +811,7 @@ index 500be50d1..82f8c3b92 100644
  		processPMTForService(caservice, cacheit->second);
  	}
  	return 0;
-@@ -658,39 +358,6 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
+@@ -658,19 +358,8 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
  			{
  				if (!used_demux_slots)  // no more used.. so we remove it
  				{
@@ -823,16 +828,15 @@ index 500be50d1..82f8c3b92 100644
 -					 */
 -					if (servicetype != 7 && servicetype != 8
 -						&& m_protocol3_established && caservice->getCAPMTVersion() >= 0)
--					{
--						for (ePtrList<ePMTClient>::iterator client_it = clients.begin(); client_it != clients.end(); ++client_it)
--						{
--							if (client_it->state() == eSocket::Connection)
--							{
--								eDebug("[eDVBCAHandler] sending CMD_NOT_SELECTED for service %s", caservice->toString().c_str());
--								caservice->writeCAPMTObject(*client_it, LIST_UPDATE, CMD_NOT_SELECTED);
--							}
--						}
--					}
++					// listen socket clients keep their connection, so tell them the service is gone
++					if (servicetype != 7 && servicetype != 8 && caservice->getCAPMTVersion() >= 0)
+ 					{
+ 						for (ePtrList<ePMTClient>::iterator client_it = clients.begin(); client_it != clients.end(); ++client_it)
+ 						{
+@@ -681,16 +370,6 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
+ 							}
+ 						}
+ 					}
 -					else if ((servicetype == 7 || servicetype == 8)
 -						&& m_protocol3_established && caservice->getCAPMTVersion() >= 0)
 -					{
@@ -846,7 +850,7 @@ index 500be50d1..82f8c3b92 100644
  					delete it->second;
  					services.erase(it);
  
-@@ -699,43 +366,14 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
+@@ -699,43 +378,14 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
  					 * a new list of CAPMT objects to all our clients
  					 */
  					distributeCAPMT();
@@ -892,7 +896,7 @@ index 500be50d1..82f8c3b92 100644
  						}
  					}
  					else
-@@ -758,17 +396,12 @@ void eDVBCAHandler::serviceGone()
+@@ -758,17 +408,12 @@ void eDVBCAHandler::serviceGone()
  {
  	if (!services.size())
  	{
@@ -911,7 +915,7 @@ index 500be50d1..82f8c3b92 100644
  		if (pmtCache.size() > 500)
  		{
  			pmtCache.clear();
-@@ -790,7 +423,7 @@ void eDVBCAHandler::distributeCAPMT()
+@@ -790,7 +435,7 @@ void eDVBCAHandler::distributeCAPMT()
  			/*
  			 * Collect services that have a valid CAPMT (buildCAPMT was called).
  			 * Services with m_version == -1 have never had their PMT processed,
@@ -920,7 +924,7 @@ index 500be50d1..82f8c3b92 100644
  			 * Sending that would corrupt the protocol stream.
  			 */
  			std::vector<eDVBCAService*> ready_services;
-@@ -821,35 +454,10 @@ void eDVBCAHandler::processPMTForService(eDVBCAService *service, eTable<ProgramM
+@@ -821,35 +466,10 @@ void eDVBCAHandler::processPMTForService(eDVBCAService *service, eTable<ProgramM
  	/* prepare the data */
  	if (service->buildCAPMT(ptr) < 0) return; /* probably equal version, ignore */
  
@@ -959,7 +963,7 @@ index 500be50d1..82f8c3b92 100644
  	{
  		/*
  		 * this is a PMT update for an existing service, so we should
-@@ -909,15 +517,15 @@ void eDVBCAHandler::handlePMT(const eServiceReferenceDVB &ref, ePtr<eDVBService>
+@@ -909,15 +529,15 @@ void eDVBCAHandler::handlePMT(const eServiceReferenceDVB &ref, ePtr<eDVBService>
  	/* prepare the data */
  	if (service->buildCAPMT(dvbservice) < 0) return; /* probably equal version, ignore */
  
@@ -979,7 +983,7 @@ index 500be50d1..82f8c3b92 100644
  	memset(m_used_demux, 0xFF, sizeof(m_used_demux));
  	memset(m_capmt, 0, sizeof(m_capmt));
  	CONNECT(connectionClosed_, eDVBCAService::connectionLost);
-@@ -976,11 +584,6 @@ void eDVBCAService::removeServiceType(int type)
+@@ -976,11 +596,6 @@ void eDVBCAService::removeServiceType(int type)
  	m_service_type_mask ^= (1 << type);
  }
  
@@ -991,7 +995,7 @@ index 500be50d1..82f8c3b92 100644
  void eDVBCAService::connectionLost()
  {
  	/* reconnect in 1s */
-@@ -1061,7 +664,7 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
+@@ -1061,7 +676,7 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
  	if ( i != ptr->getSections().end() )
  	{
  		crc = (*i)->getCrc32();
@@ -1000,7 +1004,7 @@ index 500be50d1..82f8c3b92 100644
  		{
  			eDebug("[eDVBCAService] don't build/send the same CA PMT twice");
  			return -1;
-@@ -1139,13 +742,7 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
+@@ -1139,13 +754,7 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
  			}
  		}
  
@@ -1015,7 +1019,7 @@ index 500be50d1..82f8c3b92 100644
  	}
  
  	m_prev_build_hash = build_hash;
-@@ -1199,14 +796,7 @@ int eDVBCAService::buildCAPMT(ePtr<eDVBService> &dvbservice)
+@@ -1199,14 +808,7 @@ int eDVBCAService::buildCAPMT(ePtr<eDVBService> &dvbservice)
  	//build_hash <<= 16;
  	//build_hash |= (m_service_type_mask & 0xffff); // don't include in build_hash
  
@@ -1031,7 +1035,7 @@ index 500be50d1..82f8c3b92 100644
  	int programInfoLength = 0;
  
  	m_capmt[pos++] = 0x9f; // (caPmtTag >> 16) & 0xff;
-@@ -1330,12 +920,12 @@ int eDVBCAService::buildCAPMT(ePtr<eDVBService> &dvbservice)
+@@ -1330,12 +932,12 @@ int eDVBCAService::buildCAPMT(ePtr<eDVBService> &dvbservice)
  		}
  	}
  
@@ -1049,14 +1053,36 @@ index 500be50d1..82f8c3b92 100644
  
  	m_prev_build_hash = build_hash;
  	m_version = pmt_version;
-@@ -1362,69 +952,27 @@ void eDVBCAService::sendCAPMT()
- 	}
- }
- 
--int eDVBCAService::writeCAPMTObject(eSocket *socket, int list_management, int cmd_id)
-+int eDVBCAService::writeCAPMTObject(eSocket *socket, int list_management)
+@@ -1365,66 +967,40 @@ void eDVBCAService::sendCAPMT()
+ int eDVBCAService::writeCAPMTObject(eSocket *socket, int list_management, int cmd_id)
  {
  	int wp = 0;
+-	int lenbytes = 0;
+-	if (m_capmt[8] & 0x80)
+-	{
+-		int i=0;
+-		lenbytes = m_capmt[8] & ~0x80;
+-		while(i < lenbytes)
+-			wp = (wp << 8) | m_capmt[9 + i++];
+-		wp += 4;
+-		wp += lenbytes;
+-		if (list_management >= 0) m_capmt[9 + lenbytes] = (unsigned char)list_management;
+-	}
+-	else
+-	{
+-		wp = m_capmt[8];
+-		wp += 4;
+-		if (list_management >= 0) m_capmt[9] = (unsigned char)list_management;
+-	}
+-	// cmd_id is 6 bytes after list_management: list_mgmt(1) + program_number(2) + version(1) + prog_info_len(2)
+-	if (cmd_id >= 0) m_capmt[9 + lenbytes + 6] = (unsigned char)cmd_id;
+-
+-	return socket->writeBlock((const char*)(m_capmt + 5), wp); // skip extra header
+-}
+-
+-int eDVBCAService::writeCAPMTObject(ePMTClient *client, int list_management, int cmd_id)
+-{
+-	int wp = 0;
 -	int lenbytes = 0;
 -	if (m_capmt[8] & 0x80)
 +	if (m_capmt[3] & 0x80)
@@ -1082,53 +1108,40 @@ index 500be50d1..82f8c3b92 100644
  	}
 -	// cmd_id is 6 bytes after list_management: list_mgmt(1) + program_number(2) + version(1) + prog_info_len(2)
 -	if (cmd_id >= 0) m_capmt[9 + lenbytes + 6] = (unsigned char)cmd_id;
--
--	return socket->writeBlock((const char*)(m_capmt + 5), wp); // skip extra header
--}
  
--int eDVBCAService::writeCAPMTObject(ePMTClient *client, int list_management, int cmd_id)
--{
--	int wp = 0;
--	int lenbytes = 0;
--	if (m_capmt[8] & 0x80)
--	{
--		int i=0;
--		lenbytes = m_capmt[8] & ~0x80;
--		while(i < lenbytes)
--			wp = (wp << 8) | m_capmt[9 + i++];
--		wp += 4;
--		wp += lenbytes;
--		if (list_management >= 0) m_capmt[9 + lenbytes] = (unsigned char)list_management;
--	}
--	else
--	{
--		wp = m_capmt[8];
--		wp += 4;
--		if (list_management >= 0) m_capmt[9] = (unsigned char)list_management;
--	}
--	// cmd_id is 6 bytes after list_management: list_mgmt(1) + program_number(2) + version(1) + prog_info_len(2)
--	if (cmd_id >= 0) m_capmt[9 + lenbytes + 6] = (unsigned char)cmd_id;
--
 -	return client->writeCAPMTObject((const char*)m_capmt, wp);
 -}
--
++	if (cmd_id < 0)
++		return socket->writeBlock((const char*)m_capmt, wp);
+ 
 -int eDVBCAHandler::getServiceReference(eServiceReferenceDVB &service, uint32_t serviceId)
 -{
 -	for (CAServiceMap::iterator it = services.begin(); it != services.end(); ++it)
--	{
++	unsigned char capmt[sizeof(m_capmt)];
++	int pos = (m_capmt[3] & 0x80) ? 4 + (m_capmt[3] & ~0x80) : 4;
++	memcpy(capmt, m_capmt, wp);
++	int info_length = ((capmt[pos + 4] & 0x0F) << 8) | capmt[pos + 5];
++	if (info_length)
++		capmt[pos + 6] = (unsigned char)cmd_id;
++	for (int i = pos + 6 + info_length; i + 4 < wp;)
+ 	{
 -		if (it->second->getId() == serviceId)
 -		{
 -			service = it->first;
 -			return 0;
 -		}
--	}
++		int es_info_length = ((capmt[i + 3] & 0x0F) << 8) | capmt[i + 4];
++		if (es_info_length)
++			capmt[i + 5] = (unsigned char)cmd_id;
++		i += 5 + es_info_length;
+ 	}
 -	return -1;
-+	return socket->writeBlock((const char*)m_capmt, wp);
++	return socket->writeBlock((const char*)capmt, wp);
  }
  
  eAutoInitPtr<eDVBCAHandler> init_eDVBCAHandler(eAutoInitNumbers::dvb, "CA handler");
 diff --git a/lib/dvb/cahandler.h b/lib/dvb/cahandler.h
-index 7cf3e9723..8d9d1a5af 100644
+index 7cf3e97..b622fc4 100644
 --- a/lib/dvb/cahandler.h
 +++ b/lib/dvb/cahandler.h
 @@ -8,7 +8,6 @@
@@ -1200,9 +1213,8 @@ index 7cf3e9723..8d9d1a5af 100644
 -	uint32_t getServiceTypeMask() const;
 -	void resetBuildHash() { m_prev_build_hash = 0; m_crc32 = 0; }
  	void sendCAPMT();
--	int writeCAPMTObject(eSocket *socket, int list_management = -1, int cmd_id = -1);
+ 	int writeCAPMTObject(eSocket *socket, int list_management = -1, int cmd_id = -1);
 -	int writeCAPMTObject(ePMTClient *client, int list_management = -1, int cmd_id = -1);
-+	int writeCAPMTObject(eSocket *socket, int list_management = -1);
  	int buildCAPMT(eTable<ProgramMapSection> *ptr);
  	int buildCAPMT(ePtr<eDVBService> &dvbservice);
  	void connectionLost();
@@ -1243,7 +1255,7 @@ index 7cf3e9723..8d9d1a5af 100644
  #endif
 diff --git a/lib/dvb/csaengine.cpp b/lib/dvb/csaengine.cpp
 deleted file mode 100644
-index b12df0f4c..000000000
+index b12df0f..0000000
 --- a/lib/dvb/csaengine.cpp
 +++ /dev/null
 @@ -1,403 +0,0 @@
@@ -1652,7 +1664,7 @@ index b12df0f4c..000000000
 -}
 diff --git a/lib/dvb/csaengine.h b/lib/dvb/csaengine.h
 deleted file mode 100644
-index 6afdc8c84..000000000
+index 6afdc8c..0000000
 --- a/lib/dvb/csaengine.h
 +++ /dev/null
 @@ -1,112 +0,0 @@
@@ -1770,7 +1782,7 @@ index 6afdc8c84..000000000
 -#endif // __dvbcsaengine_h
 diff --git a/lib/dvb/csasession.cpp b/lib/dvb/csasession.cpp
 deleted file mode 100644
-index 80aae38fb..000000000
+index 80aae38..0000000
 --- a/lib/dvb/csasession.cpp
 +++ /dev/null
 @@ -1,496 +0,0 @@
@@ -2272,7 +2284,7 @@ index 80aae38fb..000000000
 -}
 diff --git a/lib/dvb/csasession.h b/lib/dvb/csasession.h
 deleted file mode 100644
-index b1c0b0a58..000000000
+index b1c0b0a..0000000
 --- a/lib/dvb/csasession.h
 +++ /dev/null
 @@ -1,145 +0,0 @@
@@ -2423,7 +2435,7 @@ index b1c0b0a58..000000000
 -#endif // __dvbcsasession_h
 diff --git a/lib/dvb/cwhandler.cpp b/lib/dvb/cwhandler.cpp
 deleted file mode 100644
-index f60470f80..000000000
+index f60470f..0000000
 --- a/lib/dvb/cwhandler.cpp
 +++ /dev/null
 @@ -1,439 +0,0 @@
@@ -2868,7 +2880,7 @@ index f60470f80..000000000
 -}
 diff --git a/lib/dvb/cwhandler.h b/lib/dvb/cwhandler.h
 deleted file mode 100644
-index caa6d727e..000000000
+index caa6d72..0000000
 --- a/lib/dvb/cwhandler.h
 +++ /dev/null
 @@ -1,104 +0,0 @@
@@ -2977,7 +2989,7 @@ index caa6d727e..000000000
 -
 -#endif // __dvbcwhandler_h
 diff --git a/lib/dvb/demux.cpp b/lib/dvb/demux.cpp
-index 54258b7bc..c34579b86 100644
+index 54258b7..c34579b 100644
 --- a/lib/dvb/demux.cpp
 +++ b/lib/dvb/demux.cpp
 @@ -141,16 +141,11 @@ RESULT eDVBDemux::createPESReader(eMainloop *context, ePtr<iDVBPESReader> &reade
@@ -3219,7 +3231,7 @@ index 54258b7bc..c34579b86 100644
  {
  	m_thread->setMinWrite(size);
 diff --git a/lib/dvb/demux.h b/lib/dvb/demux.h
-index de44fc1c2..ea6be9e89 100644
+index de44fc1..ea6be9e 100644
 --- a/lib/dvb/demux.h
 +++ b/lib/dvb/demux.h
 @@ -5,7 +5,6 @@
@@ -3315,7 +3327,7 @@ index de44fc1c2..ea6be9e89 100644
  	RESULT startPID(int pid);
 diff --git a/lib/dvb/dmxcsastatus.cpp b/lib/dvb/dmxcsastatus.cpp
 new file mode 100644
-index 000000000..45e8e1504
+index 0000000..45e8e15
 --- /dev/null
 +++ b/lib/dvb/dmxcsastatus.cpp
 @@ -0,0 +1,135 @@
@@ -3456,7 +3468,7 @@ index 000000000..45e8e1504
 +eAutoInitP0<eDMXCSAStatus> init_dmxcsastatus(eAutoInitNumbers::rc + 4, "software descrambler status");
 diff --git a/lib/dvb/dmxcsastatus.h b/lib/dvb/dmxcsastatus.h
 new file mode 100644
-index 000000000..327802078
+index 0000000..3278020
 --- /dev/null
 +++ b/lib/dvb/dmxcsastatus.h
 @@ -0,0 +1,37 @@
@@ -3498,7 +3510,7 @@ index 000000000..327802078
 +
 +#endif
 diff --git a/lib/dvb/idemux.h b/lib/dvb/idemux.h
-index 5bec90683..b0f6fffdf 100644
+index 5bec906..b0f6fff 100644
 --- a/lib/dvb/idemux.h
 +++ b/lib/dvb/idemux.h
 @@ -2,7 +2,6 @@
@@ -3525,7 +3537,7 @@ index 5bec90683..b0f6fffdf 100644
  	// Set write accumulation threshold (0 = continuous writing)
  	virtual void setMinWrite(size_t size) = 0;
 diff --git a/lib/dvb/idvb.h b/lib/dvb/idvb.h
-index 2630a5fe5..6c0b750be 100644
+index 2630a5f..6c0b750 100644
 --- a/lib/dvb/idvb.h
 +++ b/lib/dvb/idvb.h
 @@ -699,7 +699,7 @@ class iDVBDemux: public iObject
@@ -3538,7 +3550,7 @@ index 2630a5fe5..6c0b750be 100644
  	virtual RESULT getSTC(pts_t &pts, int num=0)=0;
  	virtual RESULT getCADemuxID(uint8_t &id)=0;
 diff --git a/lib/dvb/pmt.cpp b/lib/dvb/pmt.cpp
-index a09fba622..b4d7f872a 100644
+index a09fba6..b4d7f87 100644
 --- a/lib/dvb/pmt.cpp
 +++ b/lib/dvb/pmt.cpp
 @@ -165,7 +165,6 @@ void eDVBServicePMTHandler::PMTready(int error)
@@ -3564,7 +3576,7 @@ index a09fba622..b4d7f872a 100644
  {
  	switch (event)
 diff --git a/lib/dvb/pmt.h b/lib/dvb/pmt.h
-index c6c4471e6..37c1ed765 100644
+index c6c4471..37c1ed7 100644
 --- a/lib/dvb/pmt.h
 +++ b/lib/dvb/pmt.h
 @@ -139,7 +139,6 @@ public:
@@ -3586,10 +3598,10 @@ index c6c4471e6..37c1ed765 100644
  
  	/* deprecated interface */
 diff --git a/lib/python/Components/Makefile.am b/lib/python/Components/Makefile.am
-index 119ca2bba..953d49d0b 100644
+index 119ca2b..953d49d 100644
 --- a/lib/python/Components/Makefile.am
 +++ b/lib/python/Components/Makefile.am
-@@ -20,5 +20,5 @@
+@@ -20,5 +20,5 @@ install_PYTHON = \
  	Opkg.py SelectionList.py Scanner.py SystemInfo.py PackageInfo.py \
  	Task.py Console.py ResourceManager.py TuneTest.py \
  	Keyboard.py Sensors.py FanControl.py HdmiCec.py RcModel.py \
@@ -3598,7 +3610,7 @@ index 119ca2bba..953d49d0b 100644
  	ImportChannels.py  PowerOffTimer.py
 diff --git a/lib/python/Components/SoftCSANotify.py b/lib/python/Components/SoftCSANotify.py
 new file mode 100644
-index 000000000..50977072a
+index 0000000..5097707
 --- /dev/null
 +++ b/lib/python/Components/SoftCSANotify.py
 @@ -0,0 +1,58 @@
@@ -3661,7 +3673,7 @@ index 000000000..50977072a
 +def initSoftCSANotify(session):
 +	softCSANotify.setSession(session)
 diff --git a/lib/python/Components/SystemInfo.py b/lib/python/Components/SystemInfo.py
-index 633753cac..0176ec477 100644
+index 633753c..0176ec4 100644
 --- a/lib/python/Components/SystemInfo.py
 +++ b/lib/python/Components/SystemInfo.py
 @@ -1,7 +1,7 @@
@@ -3690,7 +3702,7 @@ index 633753cac..0176ec477 100644
  	BoxInfo.setItem("canFlashWithOfgwrite", not model.startswith("dm"))
  	BoxInfo.setItem("HDRSupport", fileExists("/proc/stb/hdmi/hlg_support_choices") and fileCheck("/proc/stb/hdmi/hlg_support"))
 diff --git a/lib/python/Components/UsageConfig.py b/lib/python/Components/UsageConfig.py
-index 7ebdd8fb5..4ce76c376 100644
+index 7ebdd8f..04246ef 100644
 --- a/lib/python/Components/UsageConfig.py
 +++ b/lib/python/Components/UsageConfig.py
 @@ -1,7 +1,7 @@
@@ -3702,7 +3714,7 @@ index 7ebdd8fb5..4ce76c376 100644
  from enigma import setTunerTypePriorityOrder, setPreferredTuner, setSpinnerOnOff, setEnableTtCachingOnOff, eEnv, eDVBDB, Misc_Options, eBackgroundFileEraser, eServiceEvent, eDVBLocalTimeHandler, eEPGCache, eTimer
  from Components.About import GetIPsFromNetworkInterfaces
  from Components.NimManager import nimmanager
-@@ -850,31 +850,17 @@ def InitUsageConfig():
+@@ -850,31 +850,32 @@ def InitUsageConfig():
  	config.misc.softcam_streamrelay_port = ConfigInteger(default=17999, limits=(0, 65535))
  	config.misc.softcam_streamrelay_delay = ConfigSelectionNumber(min=0, max=2000, stepwidth=50, default=100, wraparound=True)
  
@@ -3712,9 +3724,17 @@ index 7ebdd8fb5..4ce76c376 100644
 -		(2, _("Auto"))
 -	])
 -	config.misc.softcam_use_softcsa = ConfigYesNo(default=False)
++	def setSoftCSAEnabled(configElement):
++		if BoxInfo.getItem("HasSoftCSA"):
++			fileWriteLine("/sys/module/dmxcsa/parameters/enabled", "1" if configElement.value else "0")
++
 +	def setSoftCSAPlaybackDelay(configElement):
 +		if BoxInfo.getItem("HasSoftCSA"):
 +			fileWriteLine("/sys/module/dmxcsa/parameters/delay", str(configElement.value))
++
++	def setSoftCSABufferTime(configElement):
++		if os.path.exists("/sys/module/dmxcsa/parameters/prebuffer"):
++			fileWriteLine("/sys/module/dmxcsa/parameters/prebuffer", str(configElement.value))
  
  	config.softcsa = ConfigSubsection()
 -	config.softcsa.decoderRelease = ConfigSelection(default=0, choices=[
@@ -3729,21 +3749,24 @@ index 7ebdd8fb5..4ce76c376 100644
 -	config.softcsa.waitForDataTimeout = ConfigSelection(
 -		default=0,
 -		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
--	)
--	config.softcsa.bufferTime = ConfigSelection(
--		default=0,
--		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
++	config.softcsa.enabled = ConfigYesNo(default=True)
++	config.softcsa.enabled.addNotifier(setSoftCSAEnabled)
 +	config.softcsa.playbackDelay = ConfigSelection(
 +		default=-1,
 +		choices=[(0, _("Disabled")), (-1, _("Automatic"))] + [(x, _("%d ms") % x) for x in list(range(250, 2001, 250)) + list(range(2500, 5001, 500))]
  	)
 +	config.softcsa.playbackDelay.addNotifier(setSoftCSAPlaybackDelay)
+ 	config.softcsa.bufferTime = ConfigSelection(
+ 		default=0,
+ 		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
+ 	)
++	config.softcsa.bufferTime.addNotifier(setSoftCSABufferTime)
 +	config.softcsa.notifications = ConfigYesNo(default=True)
  
  	config.streamrelay = ConfigSubsection()
  	config.streamrelay.useWhitelist = ConfigYesNo(default=False)
 diff --git a/lib/python/Navigation.py b/lib/python/Navigation.py
-index 2895f5514..9de9c48ab 100644
+index 2895f55..9de9c48 100644
 --- a/lib/python/Navigation.py
 +++ b/lib/python/Navigation.py
 @@ -14,7 +14,7 @@ import NavigationInstance
@@ -3764,7 +3787,7 @@ index 2895f5514..9de9c48ab 100644
  
  				if BoxInfo.getItem("FCCactive") and "%3a//" in ref.toString() and not is_stream_relay:
 diff --git a/lib/python/Screens/About.py b/lib/python/Screens/About.py
-index fe24bd0a5..c2c2fe94c 100644
+index fe24bd0..c2c2fe9 100644
 --- a/lib/python/Screens/About.py
 +++ b/lib/python/Screens/About.py
 @@ -14,7 +14,7 @@ from Components.Label import Label
@@ -3796,7 +3819,7 @@ index fe24bd0a5..c2c2fe94c 100644
  		GStreamerVersion = about.getGStreamerVersionString().replace("GStreamer", "")
  		self["GStreamerVersion"] = StaticText(GStreamerVersion)
 diff --git a/lib/python/Screens/ChannelSelection.py b/lib/python/Screens/ChannelSelection.py
-index 63f01e88e..d70762542 100644
+index 63f01e8..d707625 100644
 --- a/lib/python/Screens/ChannelSelection.py
 +++ b/lib/python/Screens/ChannelSelection.py
 @@ -258,11 +258,6 @@ class ChannelContextMenu(Screen):
@@ -3823,7 +3846,7 @@ index 63f01e88e..d70762542 100644
  	def addCenterDVBSubsFlag(self):
  		eDVBDB.getInstance().addFlag(eServiceReference(self.csel.getCurrentSelection().toString()), FLAG_CENTER_DVB_SUBS)
 diff --git a/lib/python/Screens/InfoBarGenerics.py b/lib/python/Screens/InfoBarGenerics.py
-index f341fd0c2..918ebbd27 100644
+index 7236bf1..fe896e7 100644
 --- a/lib/python/Screens/InfoBarGenerics.py
 +++ b/lib/python/Screens/InfoBarGenerics.py
 @@ -197,24 +197,12 @@ class InfoBarWhitelists:
@@ -3862,7 +3885,7 @@ index f341fd0c2..918ebbd27 100644
  		if self.checkHideVBI():
  			self.hideVBILineScreen.show()
 diff --git a/lib/python/Screens/PictureInPicture.py b/lib/python/Screens/PictureInPicture.py
-index d39a833ad..31997bfd6 100644
+index d39a833..31997bf 100644
 --- a/lib/python/Screens/PictureInPicture.py
 +++ b/lib/python/Screens/PictureInPicture.py
 @@ -196,10 +196,9 @@ class PictureInPicture(Screen):
@@ -3878,7 +3901,7 @@ index d39a833ad..31997bfd6 100644
  			ref = f(self, ref)
  		if ref:
 diff --git a/lib/python/StartEnigma.py b/lib/python/StartEnigma.py
-index f51ae3b78..61f7b103c 100644
+index f51ae3b..61f7b10 100644
 --- a/lib/python/StartEnigma.py
 +++ b/lib/python/StartEnigma.py
 @@ -452,6 +452,8 @@ def runScreenTest():
@@ -3891,7 +3914,7 @@ index f51ae3b78..61f7b103c 100644
  
  	screensToRun = [p.fnc for p in plugins.getPlugins(PluginDescriptor.WHERE_WIZARD)]
 diff --git a/lib/python/enigma_python.i b/lib/python/enigma_python.i
-index 806e7c9fc..a6f16fd95 100644
+index 806e7c9..a6f16fd 100644
 --- a/lib/python/enigma_python.i
 +++ b/lib/python/enigma_python.i
 @@ -91,7 +91,6 @@ is usually caused by not marking PSignals as immutable.
@@ -3911,7 +3934,7 @@ index 806e7c9fc..a6f16fd95 100644
  %include <lib/dvb/cablescan.h>
  %include <lib/components/scan.h>
 diff --git a/lib/service/Makefile.inc b/lib/service/Makefile.inc
-index 097079532..c3578917d 100644
+index 0970795..c357891 100644
 --- a/lib/service/Makefile.inc
 +++ b/lib/service/Makefile.inc
 @@ -10,7 +10,6 @@ service_libenigma_service_a_SOURCES = \
@@ -3937,7 +3960,7 @@ index 097079532..c3578917d 100644
  	service/servicem2ts.h \
  	service/servicedvbstream.h \
 diff --git a/lib/service/iservice.h b/lib/service/iservice.h
-index c7aa2a2b0..3cae8dc1b 100644
+index c7aa2a2..3cae8dc 100644
 --- a/lib/service/iservice.h
 +++ b/lib/service/iservice.h
 @@ -967,6 +967,10 @@ public:
@@ -3953,7 +3976,7 @@ index c7aa2a2b0..3cae8dc1b 100644
  };
 diff --git a/lib/service/iservicescrambled.h b/lib/service/iservicescrambled.h
 deleted file mode 100644
-index 316baee8d..000000000
+index 316baee..0000000
 --- a/lib/service/iservicescrambled.h
 +++ /dev/null
 @@ -1,27 +0,0 @@
@@ -3985,7 +4008,7 @@ index 316baee8d..000000000
 -
 -#endif // __iservicescrambled_h
 diff --git a/lib/service/servicedvb.cpp b/lib/service/servicedvb.cpp
-index 9c4170f80..fbe57bfd3 100644
+index 9c4170f..fbe57bf 100644
 --- a/lib/service/servicedvb.cpp
 +++ b/lib/service/servicedvb.cpp
 @@ -4,9 +4,6 @@
@@ -4952,7 +4975,7 @@ index 9c4170f80..fbe57bfd3 100644
  DEFINE_REF(eDVBServicePlay)
  
 diff --git a/lib/service/servicedvb.h b/lib/service/servicedvb.h
-index 020da9d81..5064bfa02 100644
+index 020da9d..5064bfa 100644
 --- a/lib/service/servicedvb.h
 +++ b/lib/service/servicedvb.h
 @@ -13,10 +13,6 @@
@@ -5030,7 +5053,7 @@ index 020da9d81..5064bfa02 100644
  
  class eStaticServiceDVBBouquetInformation: public iStaticServiceInformation
 diff --git a/lib/service/servicedvbfcc.cpp b/lib/service/servicedvbfcc.cpp
-index 3a408dbd7..c055c9e3a 100644
+index 3a408db..c055c9e 100644
 --- a/lib/service/servicedvbfcc.cpp
 +++ b/lib/service/servicedvbfcc.cpp
 @@ -1,8 +1,6 @@
@@ -5286,7 +5309,7 @@ index 3a408dbd7..c055c9e3a 100644
 -
  DEFINE_REF(eDVBServiceFCCPlay)
 diff --git a/lib/service/servicedvbfcc.h b/lib/service/servicedvbfcc.h
-index f59b5e8cc..a9575df29 100644
+index f59b5e8..a9575df 100644
 --- a/lib/service/servicedvbfcc.h
 +++ b/lib/service/servicedvbfcc.h
 @@ -49,12 +49,6 @@ protected:
@@ -5303,7 +5326,7 @@ index f59b5e8cc..a9575df29 100644
  
  #endif /* __servicedvbfcc_h */
 diff --git a/lib/service/servicedvbrecord.cpp b/lib/service/servicedvbrecord.cpp
-index 6fe8580c4..0ef25bf5c 100644
+index 6fe8580..0ef25bf 100644
 --- a/lib/service/servicedvbrecord.cpp
 +++ b/lib/service/servicedvbrecord.cpp
 @@ -1,6 +1,4 @@
@@ -5432,7 +5455,7 @@ index 6fe8580c4..0ef25bf5c 100644
  
  			eServiceReferenceDVB ref = m_ref.getParentServiceReference();
 diff --git a/lib/service/servicedvbrecord.h b/lib/service/servicedvbrecord.h
-index 78c59048d..9bfb7af0f 100644
+index 78c5904..9bfb7af 100644
 --- a/lib/service/servicedvbrecord.h
 +++ b/lib/service/servicedvbrecord.h
 @@ -10,9 +10,6 @@
@@ -5462,7 +5485,7 @@ index 78c59048d..9bfb7af0f 100644
  	int doRecord();
 diff --git a/lib/service/servicedvbsoftdecoder.cpp b/lib/service/servicedvbsoftdecoder.cpp
 deleted file mode 100644
-index bc3e4260b..000000000
+index bc3e426..0000000
 --- a/lib/service/servicedvbsoftdecoder.cpp
 +++ /dev/null
 @@ -1,1001 +0,0 @@
@@ -6469,7 +6492,7 @@ index bc3e4260b..000000000
 -}
 diff --git a/lib/service/servicedvbsoftdecoder.h b/lib/service/servicedvbsoftdecoder.h
 deleted file mode 100644
-index 7de0c6c9a..000000000
+index 7de0c6c..0000000
 --- a/lib/service/servicedvbsoftdecoder.h
 +++ /dev/null
 @@ -1,156 +0,0 @@
@@ -6630,7 +6653,7 @@ index 7de0c6c9a..000000000
 -
 -#endif // __dvbsoftdecoder_h
 diff --git a/lib/service/servicedvbstream.cpp b/lib/service/servicedvbstream.cpp
-index 66c8d26ce..eb4b128d9 100644
+index 66c8d26..eb4b128 100644
 --- a/lib/service/servicedvbstream.cpp
 +++ b/lib/service/servicedvbstream.cpp
 @@ -1,6 +1,4 @@
@@ -6845,7 +6868,7 @@ index 66c8d26ce..eb4b128d9 100644
 -	}
 -}
 diff --git a/lib/service/servicedvbstream.h b/lib/service/servicedvbstream.h
-index e2e7fa385..c133293cf 100644
+index e2e7fa3..c133293 100644
 --- a/lib/service/servicedvbstream.h
 +++ b/lib/service/servicedvbstream.h
 @@ -9,9 +9,6 @@

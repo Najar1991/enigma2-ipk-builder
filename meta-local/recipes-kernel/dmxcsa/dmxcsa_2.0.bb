@@ -16,7 +16,7 @@ inherit module-base kernel-module-split update-rc.d
 # builder only targets the multibox 4.4.176 kernel, so the kernel
 # version and asset name are pinned instead of being probed from the
 # kernel staging dir (which would need virtual/kernel built first).
-DMXCSA_RELEASE ?= "2.0-preview5"
+DMXCSA_RELEASE ?= "2.0.2"
 DMXCSA_BOX ?= "maxytecmulti"
 DMXCSA_KERNEL_VERSION ?= "4.4.176"
 KERNEL_VERSION = "${DMXCSA_KERNEL_VERSION}"
