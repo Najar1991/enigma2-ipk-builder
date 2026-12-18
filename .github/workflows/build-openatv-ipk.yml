@@ -94,10 +94,10 @@ jobs:
           printf '\nBBLAYERS += "${TOPDIR}/../../../../meta-local"\n' >> "$BBLAYERS_CONF"
           cat >> "$CONF" <<EOF
 
-# Build the pinned OpenATV 8.0 source revision selected by workflow input.
-ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
-SRCREV_pn-enigma2 = "${ENIGMA2_SRCREV}"
-EOF
+          # Build the pinned OpenATV 8.0 source revision selected by workflow input.
+          ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
+          SRCREV_pn-enigma2 = "${ENIGMA2_SRCREV}"
+          EOF
 
           echo '--- OpenATV build configuration ---'
           grep -n -E '^(MACHINE|MACHINEBUILD|DISTRO|ENIGMA2_URI|SRCREV_pn-enigma2)' \
