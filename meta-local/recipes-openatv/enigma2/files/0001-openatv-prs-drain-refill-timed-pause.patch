@@ -6,11 +6,96 @@ Subject: [PATCH] OpenATV: drain timeshift buffer before timed refill pause
 OpenATV 8.0 already contains RAM timeshift and the initial precise recovery
 state machine. Change its corruption path to keep playback draining the
 existing buffer, measure the maximum delay deficit, and pause for that deficit
-once incoming timestamps resume. Preserve the RAM service recovery hook.
+once incoming timestamps resume. Remove the stale frozen-position hook from
+the RAM service so its position follows the draining buffer like OpenPLi,
+while preserving its explicit MixAudio delay-sync seek.
 
 ---
+diff --git a/lib/service/eramserviceplay.cpp b/lib/service/eramserviceplay.cpp
+index e2c63c3..5fa45a6 100644
+--- a/lib/service/eramserviceplay.cpp
++++ b/lib/service/eramserviceplay.cpp
+@@ -10,7 +10,6 @@ DEFINE_REF(eRamServicePlay);
+ eRamServicePlay::eRamServicePlay(const eServiceReference& ref, eDVBService* service, int delay_seconds) : eDVBServicePlay(ref, service, true) {
+ 	m_ts_source = nullptr;
+ 	m_ram_recorder = nullptr;
+-	m_frozen_play_position = 0;
+ 
+ 	// At least 32 MB or delay_seconds * 3.5 MB (~20 Mbit/s average bitrate).
+ 	int cap_mb = std::max(32, (int)(delay_seconds * 3.5));
+@@ -139,31 +138,7 @@ void eRamServicePlay::checkLapAndSeek() {
+ 		pvr_channel->forceSourcePosition(safe);
+ }
+ 
+-void eRamServicePlay::onRecoveryPaused() {
+-	if (!m_timeshift_active || !m_ram_recorder || !m_decoder || !m_record)
+-		return;
+-
+-	if (eDVBServicePlay::getPlayPosition(m_frozen_play_position) == 0)
+-		return;
+-
+-	pts_t first_pts = 0;
+-	if (m_record->getFirstPTS(first_pts) != 0)
+-		return;
+-
+-	pts_t decoder_pts = 0;
+-	if ((m_decoder->getPTS(0, decoder_pts) != 0) && (m_decoder->getPTS(1, decoder_pts) != 0))
+-		return;
+-
+-	decoder_pts &= 0x1FFFFFFFF;
+-	m_frozen_play_position = pts_delta(decoder_pts, first_pts);
+-}
+-
+ void eRamServicePlay::recordEvent(int event) {
+-	if (event == iDVBTSRecorder::eventStreamCorrupt) {
+-		if (!m_stream_corruption_detected) {
+-			getPlayPosition(m_frozen_play_position);
+-		}
+-	}
+ 	eDVBServicePlay::recordEvent(event);
+ }
+ 
+@@ -293,13 +268,6 @@ RESULT eRamServicePlay::getPlayPosition(pts_t& pos) {
+ 	if (!m_timeshift_active || !m_ram_recorder || !m_decoder || !m_record)
+ 		return eDVBServicePlay::getPlayPosition(pos);
+ 
+-	// Freeze play position during stream corruption so the PRS delay
+-	// calculation remains stable while waiting for recovery.
+-	if (m_stream_corruption_detected) {
+-		pos = m_frozen_play_position;
+-		return 0;
+-	}
+-
+ 	if (eDVBServicePlay::getPlayPosition(pos) == 0)
+ 		return 0;
+ 
+diff --git a/lib/service/eramserviceplay.h b/lib/service/eramserviceplay.h
+index e18e9e4..b52476c 100644
+--- a/lib/service/eramserviceplay.h
++++ b/lib/service/eramserviceplay.h
+@@ -49,8 +49,7 @@ protected:
+ 
+ private:
+ 	void checkLapAndSeek(); // watchdog: detect ring-buffer lap and recover
+-	void recordEvent(int event) override; // keep stream-corrupt freeze timing unchanged
+-	void onRecoveryPaused() override; // freeze position after playback pause becomes effective
++	void recordEvent(int event) override;
+ 
+ 	// Safe PTS delta with 33-bit wrap-around (DVB/MPEG standard).
+ 	static inline pts_t pts_delta(pts_t newer, pts_t older) { return (newer - older) & ((1LL << 33) - 1); }
+@@ -62,10 +61,6 @@ private:
+ 
+ 	// Owned by m_record via replaceThread(); must NOT be deleted directly.
+ 	eRamRecorder* m_ram_recorder;
+-
+-	// Frozen play position (PTS delta) captured at stream-corruption onset.
+-	// Prevents PRS from seeing a spuriously advancing getPTS() during pause.
+-	pts_t m_frozen_play_position;
+ 	unsigned int m_trace_ticks = 0;
+ };
+ 
 diff --git a/lib/service/servicedvb.cpp b/lib/service/servicedvb.cpp
-index 0c00c0a..a2d0330 100644
+index 0c00c0a..1870346 100644
 --- a/lib/service/servicedvb.cpp
 +++ b/lib/service/servicedvb.cpp
 @@ -1798,32 +1798,30 @@ void eDVBServicePlay::serviceEvent(int event)
@@ -76,7 +161,7 @@ index 0c00c0a..a2d0330 100644
  		return false;
  	live &= 0x1FFFFFFFFLL;
  	playback &= 0x1FFFFFFFFLL;
-@@ -1887,165 +1885,168 @@ RESULT eDVBServicePlay::getTimeshiftDelay(pts_t &delay)
+@@ -1887,165 +1885,167 @@ RESULT eDVBServicePlay::getTimeshiftDelay(pts_t &delay)
  		if (!clock_gettime(CLOCK_MONOTONIC, &now) && (m_timeshift_sync_log_time < 0 || now.tv_sec - m_timeshift_sync_log_time >= 2))
  		{
  			m_timeshift_sync_log_time = now.tv_sec;
@@ -311,16 +396,16 @@ index 0c00c0a..a2d0330 100644
 -			m_stream_corruption_detected = true;
  			m_decoder->pause();
  			m_is_paused = 1;
- 			onRecoveryPaused();
-+			m_recovery_refill_end_ms = recoveryMonotonicMs() + pause_ms;
-+			m_precise_recovery_timer->start(pause_ms, true);
-+			return;
- 		}
+-			onRecoveryPaused();
+-		}
 -
 -		if (current_delay >= final_target_delay) {
 -			eTrace("[PreciseRecovery] Buffer ready: delay=%lld PTS, target=%lld PTS", current_delay, final_target_delay);
 -			recovery_complete = true;
--		}
++			m_recovery_refill_end_ms = recoveryMonotonicMs() + pause_ms;
++			m_precise_recovery_timer->start(pause_ms, true);
++			return;
+ 		}
 -	}
 -
 -	if (recovery_complete) {
@@ -352,7 +437,7 @@ index 0c00c0a..a2d0330 100644
  }
  
  void eDVBServicePlay::serviceEventTimeshift(int event) {
-@@ -2119,7 +2120,7 @@ void eDVBServicePlay::serviceEventTimeshift(int event) {
+@@ -2119,7 +2119,7 @@ void eDVBServicePlay::serviceEventTimeshift(int event) {
  			break;
  		}
  		// Ignore EOF event if we are in the middle of a recovery process.
@@ -361,7 +446,7 @@ index 0c00c0a..a2d0330 100644
  		{
  			eTrace("[eDVBServicePlay] Ignoring EOF during stream corruption recovery.");
  			break;
-@@ -2532,7 +2533,7 @@ RESULT eDVBServicePlay::unpause()
+@@ -2532,7 +2532,7 @@ RESULT eDVBServicePlay::unpause()
          // If a stream corruption event occurred while the user was paused,
          // its state will be stale. Reset the recovery state machine
          // so that new corruption events can be handled correctly.
@@ -370,7 +455,7 @@ index 0c00c0a..a2d0330 100644
          {
              eTrace("[PreciseRecovery] User resumed playback. Resetting recovery state.");
              resetRecoveryState();
-@@ -2555,7 +2556,9 @@ RESULT eDVBServicePlay::unpause()
+@@ -2555,7 +2555,9 @@ RESULT eDVBServicePlay::unpause()
  RESULT eDVBServicePlay::seekTo(pts_t to)
  {
  	eDebug("[eDVBServicePlay] seekTo %lld", to);
@@ -381,7 +466,7 @@ index 0c00c0a..a2d0330 100644
  		resetRecoveryState();
  
  	if (!m_decode_demux)
-@@ -2579,7 +2582,9 @@ RESULT eDVBServicePlay::seekTo(pts_t to)
+@@ -2579,7 +2581,9 @@ RESULT eDVBServicePlay::seekTo(pts_t to)
  RESULT eDVBServicePlay::seekRelative(int direction, pts_t to)
  {
  	eDebug("[eDVBServicePlay] seekRelative %d, %lld", direction, to);
@@ -393,10 +478,10 @@ index 0c00c0a..a2d0330 100644
  
  	if (!m_decode_demux)
 diff --git a/lib/service/servicedvb.h b/lib/service/servicedvb.h
-index aca7750..07c95c5 100644
+index aca7750..8a77194 100644
 --- a/lib/service/servicedvb.h
 +++ b/lib/service/servicedvb.h
-@@ -377,28 +377,32 @@ protected:
+@@ -377,28 +377,31 @@ protected:
  	void updateAudioCache(int apid, int apidtype);
  
  	// -- START: Precise Recovery System --
@@ -439,7 +524,6 @@ index aca7750..07c95c5 100644
 -	virtual void onRecoveryPaused() {} // Hook after playback is actually paused
 +	void resetRecoveryState(); // resets all recovery state variables
 +	bool getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position, pts_t *live = nullptr);
-+	virtual void onRecoveryPaused() {} // hook after playback is actually paused
  	// -- END: Precise Recovery System --
  };
  
