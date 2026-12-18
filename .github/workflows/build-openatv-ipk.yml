@@ -34,9 +34,12 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: write
     timeout-minutes: 360
     concurrency:
-      group: openatv-8.0-multibox-sstate
+      group: openatv-8.0-sstate-multibox
       cancel-in-progress: false
 
     steps:
@@ -80,13 +83,147 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive --depth 1
 
-      - name: Restore sstate cache
-        uses: actions/cache/restore@v4
-        with:
-          path: openatv-build/builds/openatv/sstate-cache
-          key: openatv-6.0-multibox-sstate-${{ github.run_id }}
-          restore-keys: |
-            openatv-6.0-multibox-sstate-
+      - name: Restore sstate (private Release, cross-branch)
+        id: sstate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SSTATE_RELEASE_TAG: sstate-cache-openatv-6.0-multibox
+        run: |
+          set -u
+          DEST="$GITHUB_WORKSPACE/openatv-build/builds/openatv/sstate-cache"
+          WORK="$GITHUB_WORKSPACE/sstate-restore"
+          mkdir -p "$GITHUB_WORKSPACE/openatv-build/builds/openatv"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          fail_cold() {
+            echo "::warning::$1 - this run builds cold (toolchain included)"
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+            { echo "### sstate restore: $1 (cold build)"; } >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "$WORK"
+            exit 0
+          }
+          export REPO="${{ github.repository }}"
+          export SSTATE_RELEASE_TAG WORK DEST
+          if ! python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, subprocess, sys, urllib.request
+
+          repo = os.environ["REPO"]
+          tag = os.environ["SSTATE_RELEASE_TAG"]
+          token = os.environ["GH_TOKEN"]
+          work = pathlib.Path(os.environ["WORK"])
+          dest = pathlib.Path(os.environ["DEST"])
+
+          def api_get(url, accept="application/vnd.github+json"):
+              req = urllib.request.Request(url, headers={
+                  "Authorization": "Bearer " + token,
+                  "Accept": accept,
+                  "User-Agent": "enigma2-ipk-builder",
+              })
+              return urllib.request.urlopen(req, timeout=120)
+
+          try:
+              with api_get(f"https://api.github.com/repos/{repo}/releases/tags/{tag}") as r:
+                  release = json.loads(r.read().decode())
+              assets = {a["name"]: a for a in release.get("assets", [])}
+              if "manifest.txt" not in assets:
+                  raise RuntimeError("manifest.txt missing from Release")
+              with api_get(assets["manifest.txt"]["url"], "application/octet-stream") as r:
+                  manifest = r.read().decode()
+              props = {}
+              parts = []
+              in_parts = False
+              for line in manifest.splitlines():
+                  if line.strip() == "parts:":
+                      in_parts = True
+                      continue
+                  if in_parts:
+                      if line.strip():
+                          fields = line.split()
+                          if len(fields) != 3:
+                              raise RuntimeError("bad manifest part line: " + line)
+                          parts.append((fields[0], int(fields[1]), fields[2]))
+                  elif "=" in line:
+                      k, v = line.split("=", 1)
+                      props[k.strip()] = v.strip()
+              if not parts:
+                  raise RuntimeError("manifest has no parts")
+              tar_size = int(props["tar_size"])
+              tar_sha = props["tar_sha256"].lower()
+              if sum(p[1] for p in parts) != tar_size:
+                  raise RuntimeError("manifest part sizes do not sum to tar_size")
+              work.mkdir(parents=True, exist_ok=True)
+              for expected_sha, expected_size, name in parts:
+                  if pathlib.Path(name).name != name:
+                      raise RuntimeError("unsafe part name: " + name)
+                  if name not in assets:
+                      raise RuntimeError("Release asset missing: " + name)
+                  asset = assets[name]
+                  if int(asset.get("size", -1)) != expected_size:
+                      raise RuntimeError(f"Release asset size mismatch for {name}: {asset.get('size')} != {expected_size}")
+                  target = work / name
+                  h = hashlib.sha256()
+                  got = 0
+                  print(f"downloading {name} ({expected_size} bytes)...", flush=True)
+                  with api_get(asset["url"], "application/octet-stream") as r, open(target, "wb") as out:
+                      while True:
+                          chunk = r.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          out.write(chunk)
+                          h.update(chunk)
+                          got += len(chunk)
+                  if got != expected_size:
+                      raise RuntimeError(f"downloaded size mismatch for {name}: {got} != {expected_size}")
+                  if h.hexdigest() != expected_sha.lower():
+                      raise RuntimeError(f"sha256 mismatch for {name}")
+                  digest = asset.get("digest") or ""
+                  if digest and digest != "sha256:" + expected_sha.lower():
+                      raise RuntimeError(f"Release asset digest mismatch for {name}: {digest}")
+                  print(f"verified part {name}: {expected_sha}", flush=True)
+
+              tar_path = work / "sstate.tar"
+              h = hashlib.sha256()
+              total = 0
+              with open(tar_path, "wb") as out:
+                  for _, _, name in parts:
+                      with open(work / name, "rb") as src:
+                          while True:
+                              chunk = src.read(1024 * 1024)
+                              if not chunk:
+                                  break
+                              out.write(chunk)
+                              h.update(chunk)
+                              total += len(chunk)
+              if total != tar_size:
+                  raise RuntimeError(f"merged tar size mismatch: {total} != {tar_size}")
+              if h.hexdigest() != tar_sha:
+                  raise RuntimeError("merged sstate.tar sha256 mismatch")
+              print(f"verified merged sstate.tar: size={total} sha256={tar_sha}", flush=True)
+
+              extract = work / "extract"
+              extract.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["tar", "-xf", str(tar_path), "-C", str(extract)], check=True)
+              restored = extract / "sstate-cache"
+              if not restored.is_dir():
+                  raise RuntimeError("sstate.tar did not contain sstate-cache/")
+              if dest.exists():
+                  shutil.rmtree(dest)
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.move(str(restored), str(dest))
+              print(f"extracted sstate to {dest}", flush=True)
+          except Exception as exc:
+              print(f"restore failed: {exc}", file=sys.stderr, flush=True)
+              sys.exit(1)
+          PY
+          then
+            rm -rf "$DEST"
+            fail_cold "Release restore failed"
+          fi
+          rm -rf "$WORK"
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          du -sh "$DEST" || true
+          { echo "### sstate restore: private Release $SSTATE_RELEASE_TAG"; du -sh "$DEST" || true; } >> "$GITHUB_STEP_SUMMARY"
+          echo '--- sstate restored from private Release ---'
 
       - name: Initialize OpenATV build configuration
         working-directory: openatv-build
@@ -125,6 +262,7 @@ jobs:
           grep -n -E 'meta-local|meta-maxytec|openembedded-core' "$BBLAYERS_CONF" || true
 
       - name: Verify recipe and patches
+        id: verify
         run: |
           set -e
           BUILD_DIR="openatv-build/builds/openatv/release/${MACHINE}"
@@ -141,6 +279,7 @@ jobs:
           echo 'Recipe resolves to the pinned OpenATV 8.0 revision with both patches.'
 
       - name: Build enigma2 IPK
+        id: build
         run: |
           set -e
           set -o pipefail
@@ -149,14 +288,6 @@ jobs:
           source env.source
           timeout --signal=TERM --kill-after=60s 290m \
             bitbake enigma2 2>&1 | tee "$GITHUB_WORKSPACE/openatv-bitbake.log"
-
-      - name: Save sstate cache
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: openatv-build/builds/openatv/sstate-cache
-          key: openatv-6.0-multibox-sstate-${{ github.run_id }}
 
       - name: Collect IPK artifact
         run: |
@@ -174,6 +305,274 @@ jobs:
           name: openatv-8.0-enigma2-${{ env.MACHINEBUILD }}
           path: artifact-openatv/
           if-no-files-found: error
+
+      - name: Free disk before caching
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          set -e
+          cd openatv-build 2>/dev/null || exit 0
+          echo '--- before ---'
+          df -h / | tail -1
+          du -sh builds/openatv/sstate-cache 2>/dev/null || true
+          du -sh builds/openatv/release/${MACHINE}/tmp/work 2>/dev/null || true
+          du -sh sources 2>/dev/null || true
+          if [ ! -d builds/openatv/sstate-cache ]; then
+            echo '::warning::no sstate-cache directory; skipping cleanup'
+            exit 0
+          fi
+          if [ "${BUILD_OUTCOME:-}" = "success" ]; then
+            rm -rf builds/openatv/release/${MACHINE}/tmp/work                    builds/openatv/release/${MACHINE}/tmp/work-shared                    builds/openatv/release/${MACHINE}/tmp/sysroots* 2>/dev/null || true
+            rm -rf sources 2>/dev/null || true
+            rm -rf /home/runner/work/_temp/*/ 2>/dev/null || true
+            rm -f /home/runner/work/_temp/*.tzst 2>/dev/null || true
+          fi
+          echo '--- after ---'
+          df -h / | tail -1
+          du -sh builds/openatv/sstate-cache 2>/dev/null || true
+          mkdir -p "$GITHUB_WORKSPACE/.cache-tmp"
+          AVAIL_MB=$(df --block-size=1M --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' ')
+          SSTATE_MB=$(du -sm builds/openatv/sstate-cache 2>/dev/null | cut -f1)
+          echo "free on workspace volume: ${AVAIL_MB} MB (sstate-cache ${SSTATE_MB:-?} MB)"
+
+      - name: Upload sstate to private Release
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SSTATE_RELEASE_TAG: sstate-cache-openatv-6.0-multibox
+        run: |
+          set -euo pipefail
+          WORK="$GITHUB_WORKSPACE/sstate-upload"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          trap 'rm -rf "$WORK"' EXIT
+          SSTATE_DIR="$GITHUB_WORKSPACE/openatv-build/builds/openatv/sstate-cache"
+          if [ ! -d "$SSTATE_DIR" ]; then
+            echo "::warning::no sstate-cache directory; skipping sstate upload"
+            exit 0
+          fi
+          SSTATE_MB=$(du -sm "$SSTATE_DIR" | cut -f1)
+          echo "sstate-cache size: ${SSTATE_MB} MB"
+          if [ "$SSTATE_MB" -lt 100 ]; then
+            echo "::warning::sstate-cache is only ${SSTATE_MB} MB; skipping upload to preserve previous cache"
+            exit 0
+          fi
+          tar -cf "$WORK/sstate.tar" -C "$(dirname "$SSTATE_DIR")" sstate-cache
+          du -sh "$WORK/sstate.tar"
+          split -b 1572864000 -d -a 2 "$WORK/sstate.tar" "$WORK/sstate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.part"
+          rm -f "$WORK/sstate.tar"
+          ls -lh "$WORK"/sstate-*.tar.part*
+          export REPO="${{ github.repository }}"
+          export SSTATE_RELEASE_TAG WORK
+          export SSTATE_RUN_ID="$GITHUB_RUN_ID"
+          export SSTATE_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT"
+          export SSTATE_COMMIT="$GITHUB_SHA"
+          export SSTATE_REF="$GITHUB_REF_NAME"
+          export SSTATE_SPLIT_BYTES="1572864000"
+          python3 - <<'PY'
+          import datetime, hashlib, http.client, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
+
+          repo = os.environ["REPO"]
+          tag = os.environ["SSTATE_RELEASE_TAG"]
+          token = os.environ["GH_TOKEN"]
+          work = pathlib.Path(os.environ["WORK"])
+          split_bytes = int(os.environ["SSTATE_SPLIT_BYTES"])
+
+          def api(method, url, accept="application/vnd.github+json", data=None, content_type=None, timeout=120):
+              headers = {
+                  "Authorization": "Bearer " + token,
+                  "Accept": accept,
+                  "User-Agent": "enigma2-ipk-builder",
+              }
+              if content_type:
+                  headers["Content-Type"] = content_type
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      return r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  while True:
+                      chunk = f.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def list_assets(release_id):
+              status, body = api("GET", f"https://api.github.com/repos/{repo}/releases/{release_id}/assets?per_page=100")
+              if status != 200:
+                  raise RuntimeError(f"list assets failed HTTP {status}: {body[:300]!r}")
+              return json.loads(body.decode())
+
+          def upload_asset(upload_base, name, path, content_type):
+              size = path.stat().st_size
+              url = upload_base + "?name=" + urllib.parse.quote(name)
+              parsed = urllib.parse.urlsplit(url)
+              conn = http.client.HTTPSConnection(parsed.hostname, timeout=600)
+              try:
+                  conn.putrequest("POST", parsed.path + ("?" + parsed.query if parsed.query else ""))
+                  conn.putheader("Authorization", "Bearer " + token)
+                  conn.putheader("Accept", "application/vnd.github+json")
+                  conn.putheader("Content-Type", content_type)
+                  conn.putheader("Content-Length", str(size))
+                  conn.putheader("User-Agent", "enigma2-ipk-builder")
+                  conn.endheaders()
+                  with open(path, "rb") as f:
+                      while True:
+                          chunk = f.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          conn.send(chunk)
+                  resp = conn.getresponse()
+                  body = resp.read()
+                  status = resp.status
+              finally:
+                  conn.close()
+              if status != 201:
+                  raise RuntimeError(f"upload {name} failed HTTP {status}: {body[:500]!r}")
+              return json.loads(body.decode())
+
+          def wait_verify(release_id, name, size, sha):
+              digest = "sha256:" + sha.lower()
+              for attempt in range(15):
+                  for asset in list_assets(release_id):
+                      if asset.get("name") != name:
+                          continue
+                      if int(asset.get("size", -1)) != size:
+                          raise RuntimeError(f"Release asset size mismatch for {name}: {asset.get('size')} != {size}")
+                      got_digest = (asset.get("digest") or "").lower()
+                      if got_digest == digest and asset.get("state", "uploaded") == "uploaded":
+                          return asset
+                  time.sleep(2)
+              raise RuntimeError(f"Release asset {name} did not verify (size={size}, sha256={sha})")
+
+          try:
+              status, body = api("GET", f"https://api.github.com/repos/{repo}/releases/tags/{tag}")
+              if status != 200:
+                  raise RuntimeError(f"Release {tag} unavailable HTTP {status}: {body[:300]!r}")
+              release = json.loads(body.decode())
+              release_id = release["id"]
+              upload_base = release["upload_url"].split("{", 1)[0]
+
+              old_manifest = None
+              for asset in release.get("assets", []):
+                  if asset.get("name") == "manifest.txt":
+                      st, mb = api("GET", asset["url"], accept="application/octet-stream")
+                      if st != 200:
+                          raise RuntimeError(f"cannot back up old manifest.txt HTTP {st}")
+                      old_manifest = mb
+                      break
+
+              part_paths = sorted(work.glob("sstate-*.tar.part*"), key=lambda p: p.name)
+              if not part_paths:
+                  raise RuntimeError("no sstate part files found")
+              parts = []
+              total_size = 0
+              for p in part_paths:
+                  size = p.stat().st_size
+                  if size > split_bytes:
+                      raise RuntimeError(f"part {p.name} exceeds split_chunk_bytes: {size}")
+                  if size <= 0:
+                      raise RuntimeError(f"part {p.name} is empty")
+                  total_size += size
+                  parts.append((p, p.name, size, sha256_file(p)))
+              if len(parts) > 1 and any(parts[i][2] != split_bytes for i in range(len(parts) - 1)):
+                  raise RuntimeError("non-final sstate part size does not match split_chunk_bytes")
+
+              h = hashlib.sha256()
+              for p, _, _, _ in parts:
+                  with open(p, "rb") as f:
+                      while True:
+                          chunk = f.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          h.update(chunk)
+              tar_sha = h.hexdigest()
+
+              for p, name, size, sha in parts:
+                  print(f"uploading {name} ({size} bytes, sha256 {sha})...", flush=True)
+                  upload_asset(upload_base, name, p, "application/octet-stream")
+                  wait_verify(release_id, name, size, sha)
+                  print(f"verified uploaded part {name}", flush=True)
+
+              lines = [
+                  f"source_repository={repo}",
+                  f"source_run={os.environ['SSTATE_RUN_ID']}",
+                  f"source_run_attempt={os.environ['SSTATE_RUN_ATTEMPT']}",
+                  f"source_commit={os.environ['SSTATE_COMMIT']}",
+                  f"source_ref={os.environ['SSTATE_REF']}",
+                  f"tar_size={total_size}",
+                  f"tar_sha256={tar_sha}",
+                  f"split_chunk_bytes={split_bytes}",
+                  "created_utc=" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "parts:",
+              ]
+              parts_names = set()
+              for _, name, size, sha in parts:
+                  parts_names.add(name)
+                  lines.append(f"  {sha}  {size}  {name}")
+              manifest_path = work / "manifest.txt"
+              manifest_bytes = ("\n".join(lines) + "\n").encode()
+              manifest_path.write_bytes(manifest_bytes)
+              manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+              # Switch manifest.txt last: delete old manifest, upload new, verify; on
+              # failure restore the old manifest so the old cache stays usable.
+              for asset in list_assets(release_id):
+                  if asset.get("name") == "manifest.txt":
+                      st, rb = api("DELETE", asset["url"])
+                      if st not in (204, 404):
+                          raise RuntimeError(f"delete old manifest.txt failed HTTP {st}: {rb[:300]!r}")
+              try:
+                  upload_asset(upload_base, "manifest.txt", manifest_path, "text/plain")
+                  wait_verify(release_id, "manifest.txt", len(manifest_bytes), manifest_sha)
+              except Exception:
+                  try:
+                      for asset in list_assets(release_id):
+                          if asset.get("name") == "manifest.txt":
+                              api("DELETE", asset["url"])
+                      if old_manifest is not None:
+                          rollback = work / "old-manifest.txt"
+                          rollback.write_bytes(old_manifest)
+                          upload_asset(upload_base, "manifest.txt", rollback, "text/plain")
+                          wait_verify(release_id, "manifest.txt", len(old_manifest), hashlib.sha256(old_manifest).hexdigest())
+                          print("restored previous manifest.txt after failed update", flush=True)
+                  except Exception as rexc:
+                      print(f"warning: could not restore previous manifest.txt: {rexc}", file=sys.stderr, flush=True)
+                  raise
+              print(f"verified uploaded manifest.txt sha256={manifest_sha}", flush=True)
+
+              keep = parts_names | {"manifest.txt"}
+              deleted = []
+              for asset in list_assets(release_id):
+                  if asset.get("name") in keep:
+                      continue
+                  st, rb = api("DELETE", asset["url"])
+                  if st == 204:
+                      deleted.append(asset["name"])
+                      print(f"deleted old Release asset {asset['name']}", flush=True)
+                  else:
+                      print(f"::warning::delete old Release asset {asset['name']} failed HTTP {st}: {rb[:200]!r}", flush=True)
+
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a") as f:
+                      f.write(f"### sstate upload: private Release {tag}\n")
+                      f.write(f"- parts: {len(parts)}, tar size: {total_size} bytes, tar sha256: `{tar_sha}`\n")
+                      f.write(f"- manifest sha256: `{manifest_sha}`\n")
+                      f.write(f"- old Release assets deleted: {len(deleted)}\n")
+          except Exception as exc:
+              print(f"sstate upload failed: {exc}", file=sys.stderr, flush=True)
+              sys.exit(1)
+          PY
+
 
       - name: Upload build log on failure
         if: failure()
