@@ -283,6 +283,28 @@ jobs:
           PY
           grep -n 'BOOTFS_BLOCK=' "$F"
 
+      - name: Fix wavpack 5.6.0 dead upstream source URL
+        run: |
+          set -e
+          F="openatv-build/meta-oe-alliance/meta-oe/recipes-multimedia/wavpack/wavpack_5.6.0.bb"
+          test -f "$F"
+          python3 - "$F" <<'PY'
+          import pathlib, sys
+
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          old = 'SRC_URI = "http://wavpack.com/wavpack-${PV}.tar.bz2"'
+          new = 'SRC_URI = "https://deb.debian.org/debian/pool/main/w/wavpack/wavpack_${PV}.orig.tar.bz2"'
+          if old in text:
+              path.write_text(text.replace(old, new, 1))
+              print("patched wavpack SRC_URI to Debian mirror (identical upstream tarball sha256)")
+          elif new in text:
+              print("wavpack SRC_URI already uses Debian mirror")
+          else:
+              raise SystemExit("wavpack SRC_URI pattern not found")
+          PY
+          grep -n '^SRC_URI' "$F"
+
       - name: Verify recipe and patches
         id: verify
         run: |
