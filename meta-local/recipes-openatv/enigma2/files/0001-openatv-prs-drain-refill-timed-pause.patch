@@ -1,0 +1,445 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenATV PRS port <opencode@localhost>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] OpenATV: drain timeshift buffer before timed refill pause
+
+OpenATV 8.0 already contains RAM timeshift and the initial precise recovery
+state machine. Change its corruption path to keep playback draining the
+existing buffer, measure the maximum delay deficit, and pause for that deficit
+once incoming timestamps resume. Preserve the RAM service recovery hook.
+
+---
+diff --git a/lib/service/servicedvb.cpp b/lib/service/servicedvb.cpp
+index 0c00c0a..a2d0330 100644
+--- a/lib/service/servicedvb.cpp
++++ b/lib/service/servicedvb.cpp
+@@ -1798,32 +1798,30 @@ void eDVBServicePlay::serviceEvent(int event)
+ }
+ 
+ 
+-void eDVBServicePlay::resetRecoveryState() {
++void eDVBServicePlay::resetRecoveryState()
++{
+ 	m_original_timeshift_delay = 0;
+ 	m_delay_calculated = false;
+ 	m_stream_corruption_detected = false;
+-	m_recovery_phase = RecoveryPhase::Waiting;
+-	m_recovery_check_position = 0;
+-	m_timeshift_sync_playback_pts = -1;
+-	m_timeshift_sync_live_pts = -1;
++	m_recovery_phase = RecoveryPhase::Draining;
++	m_recovery_deficit = 0;
++	m_recovery_last_live = -1;
++	m_recovery_live_ticks = 0;
++	m_recovery_refill_end_ms = 0;
+ 	if (m_precise_recovery_timer->isActive())
+ 		m_precise_recovery_timer->stop();
+ }
+ 
+-bool eDVBServicePlay::getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position)
++bool eDVBServicePlay::getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position, pts_t *live_out)
+ {
+ 	if (m_timeshift_sync_enabled)
+ 	{
+ 		pts_t live = 0;
+ 		if (!getTimeshiftSyncPosition(live, position))
+ 			return false;
+-		// Preserve the decoder timestamp while paused, including on drivers
+-		// which continue advancing getPTS() after pause().
+-		if (m_timeshift_sync_playback_pts < 0)
+-			m_timeshift_sync_playback_pts = position;
+-		if (m_timeshift_sync_live_pts < 0)
+-			m_timeshift_sync_live_pts = live;
+ 		delay = (live - position) & 0x1FFFFFFFFLL;
++		if (live_out)
++			*live_out = live;
+ 		return true;
+ 	}
+ 	pts_t length = 0;
+@@ -1832,6 +1830,8 @@ bool eDVBServicePlay::getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position)
+ 	if (getLength(length) != 0 || getPlayPosition(position) != 0 || length <= 0 || position < 0 || position > length)
+ 		return false;
+ 	delay = length - position;
++	if (live_out)
++		*live_out = length;
+ 	return true;
+ }
+ 
+@@ -1862,9 +1862,7 @@ bool eDVBServicePlay::getTimeshiftSyncPosition(pts_t &live, pts_t &playback)
+ 	// Match video to video (or audio on radio), not a normalized seek position.
+ 	if (m_record->getCurrentPCR(live) || live < 0)
+ 		return false;
+-	if (m_stream_corruption_detected && m_timeshift_sync_playback_pts >= 0)
+-		playback = m_timeshift_sync_playback_pts;
+-	else if (m_decoder->getPTS(m_have_video_pid ? 1 : 2, playback) || playback < 0)
++	if (m_decoder->getPTS(m_have_video_pid ? 1 : 2, playback) || playback < 0)
+ 		return false;
+ 	live &= 0x1FFFFFFFFLL;
+ 	playback &= 0x1FFFFFFFFLL;
+@@ -1887,165 +1885,168 @@ RESULT eDVBServicePlay::getTimeshiftDelay(pts_t &delay)
+ 		if (!clock_gettime(CLOCK_MONOTONIC, &now) && (m_timeshift_sync_log_time < 0 || now.tv_sec - m_timeshift_sync_log_time >= 2))
+ 		{
+ 			m_timeshift_sync_log_time = now.tv_sec;
+-			eTrace("[TimeshiftSync] live=%lld playback=%lld delay=%lld valid=%d enabled=%d paused=%d recovering=%d held=%lld eofCount=%u", live, playback, delay, valid, m_timeshift_sync_enabled, m_is_paused, m_stream_corruption_detected.load(), m_timeshift_sync_playback_pts, m_timeshift_sync_eof_count);
++			eTrace("[TimeshiftSync] live=%lld playback=%lld delay=%lld valid=%d enabled=%d paused=%d recovering=%d eofCount=%u", live, playback, delay, valid, m_timeshift_sync_enabled, m_is_paused, m_stream_corruption_detected.load(), m_timeshift_sync_eof_count);
+ 		}
+ 	}
+ 	return valid ? 0 : -1;
+ }
+ 
+-void eDVBServicePlay::handleEofRecovery() {
++void eDVBServicePlay::handleEofRecovery()
++{
+ 	// Background PTS has no playback position or delay to recover. Pausing
+ 	// live TV here would wait forever for a PVR position that does not exist.
+-	if (!m_timeshift_active) {
++	if (!m_timeshift_active)
++	{
+ 		resetRecoveryState();
+ 		return;
+ 	}
+ 	if (m_is_paused)
+ 		return;
+ 
+-	eTrace("[PreciseRecovery] Corruption detected. Pausing playback, recording continues.");
+-
+-	// A second corruption indication can arrive before the decoder has
+-	// crossed the first gap. Its temporary lag is not a new target delay.
+-	const bool continuingRecovery = m_recovery_phase == RecoveryPhase::Playing && m_delay_calculated;
+-	if (!continuingRecovery) {
+-		m_delay_calculated = false;
+-		m_original_timeshift_delay = 0;
+-	}
+-	m_recovery_phase = RecoveryPhase::Waiting;
+-	m_recovery_check_position = 0;
+-	m_timeshift_sync_playback_pts = -1;
+-	m_timeshift_sync_live_pts = -1;
+-	/* Take the delay fingerprint BEFORE pausing: pause() freezes the decoder
+-	 * clock, and a getPlayPosition() taken after it would read a stale or
+-	 * zero PTS, corrupting the fingerprint. */
+-	pts_t position = 0;
+-	if (!continuingRecovery && m_record && getTimeshiftRecoveryDelay(m_original_timeshift_delay, position)) {
+-		m_delay_calculated = true;
+-		eTrace("[PreciseRecovery] Original delay fingerprint set: %lld PTS", m_original_timeshift_delay);
+-		if (m_timeshift_sync_enabled)
+-			eTrace("[TimeshiftSync] Recovery snapshot: live=%lld playback=%lld delay=%lld", m_timeshift_sync_live_pts, m_timeshift_sync_playback_pts, m_original_timeshift_delay);
+-	}
+-	else if (continuingRecovery)
+-		eTrace("[PreciseRecovery] Further corruption before recovery completed; preserving target=%lld PTS", m_original_timeshift_delay);
++	eTrace("[PreciseRecovery] Corruption detected. Letting buffer drain, recording continues.");
+ 
+-	if (m_decoder) {
+-		m_decoder->pause();
+-		m_is_paused = 1;
+-		onRecoveryPaused();
++	m_delay_calculated = false;
++	m_original_timeshift_delay = 0;
++	m_recovery_phase = RecoveryPhase::Draining;
++	m_recovery_deficit = 0;
++	m_recovery_last_live = -1;
++	m_recovery_live_ticks = 0;
++	m_recovery_refill_end_ms = 0;
++
++	/* Take the delay fingerprint while playback is still running. */
++	pts_t position = 0, live = -1;
++	if (m_record && getTimeshiftRecoveryDelay(m_original_timeshift_delay, position, &live))
++	{
++		m_delay_calculated = true;
++		m_recovery_last_live = live;
++		eTrace("[PreciseRecovery] Delay fingerprint set: %lld PTS", m_original_timeshift_delay);
+ 	}
+ 
+ 	m_precise_recovery_timer->start(100, false);
+ }
+ 
+-void eDVBServicePlay::startPreciseRecoveryCheck() {
+-	if ((!m_stream_corruption_detected && m_recovery_phase != RecoveryPhase::Playing) || !m_record || !m_timeshift_active) {
++static int64_t recoveryMonotonicMs()
++{
++	struct timespec now;
++	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
++		return 0;
++	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++void eDVBServicePlay::startPreciseRecoveryCheck()
++{
++	if (!m_stream_corruption_detected || !m_record || !m_timeshift_active)
++	{
+ 		resetRecoveryState();
+ 		return;
+ 	}
++	if (m_recovery_phase == RecoveryPhase::Refilling)
++	{
++		if (recoveryMonotonicMs() < m_recovery_refill_end_ms)
++		{
++			m_precise_recovery_timer->start(50, false);
++			return;
++		}
++		eTrace("[PreciseRecovery] Refill pause finished; resuming playback.");
++		m_stream_corruption_detected = false;
++		resetRecoveryState();
++		if (m_is_paused)
++			unpause();
++		m_event((iPlayableService*)this, evSeekableStatusChanged);
++		return;
++	}
++
+ 	// A manual pause or trick mode takes precedence over the delay check.
+-	if (m_recovery_phase == RecoveryPhase::Playing && (m_is_paused || m_skipmode || m_fastforward || m_slowmotion)) {
++	if (m_is_paused || m_skipmode || m_fastforward || m_slowmotion)
++	{
+ 		resetRecoveryState();
+ 		return;
+ 	}
+ 
+-	/* The fingerprint is taken in handleEofRecovery() before the pause, so by
+-	 * the time this timer runs m_delay_calculated is expected to be set. If it
+-	 * is not (reads failed), keep retrying once per tick rather than stopping
+-	 * the recovery outright. */
+-	if (!m_delay_calculated) {
+-		pts_t position = 0;
+-		if (getTimeshiftRecoveryDelay(m_original_timeshift_delay, position)) {
++	/* The fingerprint is taken in handleEofRecovery() while playback is still
++	 * running. If the read failed, keep retrying once per tick. */
++	if (!m_delay_calculated)
++	{
++		pts_t position = 0, live = -1;
++		if (getTimeshiftRecoveryDelay(m_original_timeshift_delay, position, &live))
++		{
+ 			m_delay_calculated = true;
++			m_recovery_last_live = live;
+ 			eTrace("[PreciseRecovery] Delayed fingerprint set: %lld PTS", m_original_timeshift_delay);
+ 		}
+-		if (!m_delay_calculated) {
++		if (!m_delay_calculated)
++		{
+ 			m_precise_recovery_timer->start(100, false);
+ 			return;
+ 		}
+ 	}
+ 
+-	int recovery_delay_ms = m_timeshift_sync_enabled ? 0 : eSimpleConfig::getInt("config.timeshift.recoveryBufferDelay", 300);
++	const int recovery_delay_ms = m_timeshift_sync_enabled ? 0 : eConfigManager::getConfigIntValue("config.timeshift.recoveryBufferDelay", 300);
+ 	const pts_t safety_buffer_pts = recovery_delay_ms * 90;
++	const pts_t target_delay = m_original_timeshift_delay + safety_buffer_pts;
++	const pts_t tolerance_pts = 45000; // 500 ms, same as TimeshiftSync
+ 
+-	bool recovery_complete = false;
+-	pts_t position = 0, current_delay = 0;
+-
++	pts_t position = 0, current_delay = 0, live = -1;
++	if (!getTimeshiftRecoveryDelay(current_delay, position, &live))
+ 	{
+-		if (!getTimeshiftRecoveryDelay(current_delay, position)) {
+-			m_precise_recovery_timer->start(100, false);
+-			return;
+-		}
++		m_precise_recovery_timer->start(100, false);
++		return;
++	}
+ 
+-		pts_t final_target_delay = m_original_timeshift_delay + safety_buffer_pts;
+-		if (m_timeshift_sync_enabled)
+-		{
+-			pts_t live = 0, playback = 0;
+-			// A stale timestamp already satisfies the old delay at fault onset.
+-			// Wait for incoming data before resuming, even without an extra reserve.
+-			if (!getTimeshiftSyncPosition(live, playback) || live == m_timeshift_sync_live_pts)
+-				return;
+-		}
++	// Track how far the delay fell below the original fingerprint while the
++	// existing buffer was playing out (including any signal outage period).
++	if (current_delay < m_original_timeshift_delay)
++	{
++		pts_t deficit = target_delay - current_delay;
++		if (deficit > target_delay)
++			deficit = target_delay;
++		if (deficit > m_recovery_deficit)
++			m_recovery_deficit = deficit;
++	}
+ 
+-#ifdef ENABLE_TIMESHIFT_HW_LATENCY_FIX
+-		int hw_latency_ms = m_timeshift_sync_enabled ? 0 : eSimpleConfig::getInt("config.timeshift.hwLatencyCorrection", 2000);
+-		if (hw_latency_ms < 0)
+-			hw_latency_ms = 0;
+-		if (hw_latency_ms > 5000)
+-			hw_latency_ms = 5000;
+-		const pts_t latency_correction = hw_latency_ms * 90;
+-		if (final_target_delay > latency_correction)
+-			final_target_delay -= latency_correction;
+-		else
+-			final_target_delay = 9000;
+-#endif
++	if (live != m_recovery_last_live)
++	{
++		m_recovery_last_live = live;
++		++m_recovery_live_ticks;
++	}
++	else
++		m_recovery_live_ticks = 0;
+ 
+-		if (m_recovery_phase == RecoveryPhase::Playing) {
+-			// The first recovered timestamp can jump across missing video. Wait
+-			// until the decoder reaches it before checking the remaining buffer.
+-			if (position < m_recovery_check_position)
+-				return;
+-			if (current_delay >= final_target_delay) {
+-				eTrace("[PreciseRecovery] Delay preserved after discontinuity: %lld PTS", current_delay);
+-				resetRecoveryState();
+-				return;
+-			}
+-			if (!m_decoder) {
++	// Require two consecutive samples with incoming data so a single stray
++	// packet during an outage does not start the timed pause prematurely.
++	if (m_recovery_live_ticks >= 2)
++	{
++		if (m_recovery_deficit > tolerance_pts)
++		{
++			long pause_ms = (long)((m_recovery_deficit + 44) / 90);
++			if (pause_ms < 1)
++				pause_ms = 1;
++			eTrace("[PreciseRecovery] Stream returned; timed pause %ld ms for deficit %lld PTS (target=%lld, delay=%lld)",
++				pause_ms, (long long)m_recovery_deficit, (long long)target_delay, (long long)current_delay);
++			if (!m_decoder)
++			{
+ 				resetRecoveryState();
+ 				return;
+ 			}
+-			eTrace("[PreciseRecovery] Refilling after discontinuity: delay=%lld PTS, target=%lld PTS", current_delay, final_target_delay);
+ 			m_recovery_phase = RecoveryPhase::Refilling;
+-			m_stream_corruption_detected = true;
+ 			m_decoder->pause();
+ 			m_is_paused = 1;
+ 			onRecoveryPaused();
++			m_recovery_refill_end_ms = recoveryMonotonicMs() + pause_ms;
++			m_precise_recovery_timer->start(pause_ms, true);
++			return;
+ 		}
+-
+-		if (current_delay >= final_target_delay) {
+-			eTrace("[PreciseRecovery] Buffer ready: delay=%lld PTS, target=%lld PTS", current_delay, final_target_delay);
+-			recovery_complete = true;
+-		}
+-	}
+-
+-	if (recovery_complete) {
+-		// External-audio synchronization has one recovery owner. Indexed-length
+-		// jitter must not start a second pause after playback has resumed.
+-		const bool check_discontinuity = !m_timeshift_sync_enabled && m_recovery_phase == RecoveryPhase::Waiting;
+-		m_recovery_check_position = position + current_delay;
++		eTrace("[PreciseRecovery] Stream returned and delay intact: %lld PTS", current_delay);
+ 		m_stream_corruption_detected = false;
+-
+-		if (m_is_paused)
+-			unpause();
+-		if (check_discontinuity)
+-			m_recovery_phase = RecoveryPhase::Playing;
+-		else
+-			resetRecoveryState();
+-
++		resetRecoveryState();
+ 		m_event((iPlayableService*)this, evSeekableStatusChanged);
+-	} else {
+-		m_precise_recovery_timer->start(100, false);
++		return;
+ 	}
++
++	if (debugLvl >= lvlTrace)
++		eTrace("[PreciseRecovery] Draining: delay=%lld PTS, deficit=%lld PTS, live=%lld, liveTicks=%d",
++			(long long)current_delay, (long long)m_recovery_deficit, (long long)live, m_recovery_live_ticks);
++	m_precise_recovery_timer->start(100, false);
+ }
+ 
+ void eDVBServicePlay::serviceEventTimeshift(int event) {
+@@ -2119,7 +2120,7 @@ void eDVBServicePlay::serviceEventTimeshift(int event) {
+ 			break;
+ 		}
+ 		// Ignore EOF event if we are in the middle of a recovery process.
+-		if (m_stream_corruption_detected || m_recovery_phase == RecoveryPhase::Playing)
++		if (m_stream_corruption_detected || m_recovery_phase == RecoveryPhase::Refilling)
+ 		{
+ 			eTrace("[eDVBServicePlay] Ignoring EOF during stream corruption recovery.");
+ 			break;
+@@ -2532,7 +2533,7 @@ RESULT eDVBServicePlay::unpause()
+         // If a stream corruption event occurred while the user was paused,
+         // its state will be stale. Reset the recovery state machine
+         // so that new corruption events can be handled correctly.
+-        if (m_stream_corruption_detected || m_recovery_phase == RecoveryPhase::Playing)
++        if (m_stream_corruption_detected || m_recovery_phase == RecoveryPhase::Refilling)
+         {
+             eTrace("[PreciseRecovery] User resumed playback. Resetting recovery state.");
+             resetRecoveryState();
+@@ -2555,7 +2556,9 @@ RESULT eDVBServicePlay::unpause()
+ RESULT eDVBServicePlay::seekTo(pts_t to)
+ {
+ 	eDebug("[eDVBServicePlay] seekTo %lld", to);
+-	if (m_recovery_phase == RecoveryPhase::Playing)
++	if (m_stream_corruption_detected && m_recovery_phase == RecoveryPhase::Draining)
++		resetRecoveryState();
++	if (m_recovery_phase == RecoveryPhase::Refilling)
+ 		resetRecoveryState();
+ 
+ 	if (!m_decode_demux)
+@@ -2579,7 +2582,9 @@ RESULT eDVBServicePlay::seekTo(pts_t to)
+ RESULT eDVBServicePlay::seekRelative(int direction, pts_t to)
+ {
+ 	eDebug("[eDVBServicePlay] seekRelative %d, %lld", direction, to);
+-	if (m_recovery_phase == RecoveryPhase::Playing)
++	if (m_stream_corruption_detected && m_recovery_phase == RecoveryPhase::Draining)
++		resetRecoveryState();
++	if (m_recovery_phase == RecoveryPhase::Refilling)
+ 		resetRecoveryState();
+ 
+ 	if (!m_decode_demux)
+diff --git a/lib/service/servicedvb.h b/lib/service/servicedvb.h
+index aca7750..07c95c5 100644
+--- a/lib/service/servicedvb.h
++++ b/lib/service/servicedvb.h
+@@ -377,28 +377,32 @@ protected:
+ 	void updateAudioCache(int apid, int apidtype);
+ 
+ 	// -- START: Precise Recovery System --
+-	// This system handles stream corruption during timeshift, with support for a custom recovery delay.
++	// Handles stream corruption during timeshift. Playback is not paused at
++	// fault onset: the existing buffer is allowed to play out. When incoming
++	// data resumes, a single timed pause equal to the measured delay deficit
++	// refills the buffer so playback continues at the requested delay.
+ 	ePtr<eTimer> m_precise_recovery_timer;
+-	
+-	pts_t m_original_timeshift_delay; // Stores the target timeshift delay.
+-	std::atomic<bool> m_stream_corruption_detected; // FIXED: Changed to std::atomic<bool> to prevent Race Conditions
+-
+-	bool m_delay_calculated = false; // Flag to ensure delay is calculated only once.
+-	enum class RecoveryPhase { Waiting, Playing, Refilling };
+-	RecoveryPhase m_recovery_phase = RecoveryPhase::Waiting;
+-	pts_t m_recovery_check_position = 0;
++
++	pts_t m_original_timeshift_delay; // target timeshift delay, in PTS
++	std::atomic<bool> m_stream_corruption_detected; // read from other threads
++
++	bool m_delay_calculated = false; // delay fingerprint taken once per recovery
++	enum class RecoveryPhase { Draining, Refilling };
++	RecoveryPhase m_recovery_phase = RecoveryPhase::Draining;
++	pts_t m_recovery_deficit = 0; // maximum measured delay shortfall, in PTS
++	pts_t m_recovery_last_live = -1; // last incoming timestamp sample
++	int m_recovery_live_ticks = 0; // consecutive samples with incoming data
++	int64_t m_recovery_refill_end_ms = 0; // monotonic end of timed pause
+ 	bool m_timeshift_sync_enabled = false;
+-	pts_t m_timeshift_sync_playback_pts = -1;
+-	pts_t m_timeshift_sync_live_pts = -1;
+ 	int64_t m_timeshift_sync_log_time = -1;
+ 	unsigned int m_timeshift_sync_eof_count = 0;
+ 	bool getTimeshiftSyncPosition(pts_t &live, pts_t &playback);
+ 
+ 	virtual void handleEofRecovery();
+ 	virtual void startPreciseRecoveryCheck();
+-	void resetRecoveryState(); // Resets all recovery state variables.
+-	bool getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position);
+-	virtual void onRecoveryPaused() {} // Hook after playback is actually paused
++	void resetRecoveryState(); // resets all recovery state variables
++	bool getTimeshiftRecoveryDelay(pts_t &delay, pts_t &position, pts_t *live = nullptr);
++	virtual void onRecoveryPaused() {} // hook after playback is actually paused
+ 	// -- END: Precise Recovery System --
+ };
+ 
