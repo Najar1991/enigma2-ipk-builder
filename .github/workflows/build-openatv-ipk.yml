@@ -5,6 +5,9 @@ name: Build OpenATV 8.0 enigma2 IPK
 # contains the PRS recovery and millisecond SeekBar changes.
 
 on:
+  push:
+    branches:
+      - openatv-8.0-prs
   workflow_dispatch:
     inputs:
       machinebuild:
@@ -17,8 +20,11 @@ on:
         default: f654c237aa0b3f098512fd1b3027d9a22f1c19b2
 
 env:
-  BUILDENV_REF: 4.0
+  BUILDENV_REF: nextp3
   ENIGMA2_REF: 8.0
+  MACHINE: multibox
+  MACHINEBUILD: ${{ inputs.machinebuild || 'novaler4k' }}
+  ENIGMA2_SRCREV: ${{ inputs.enigma2_srcrev || 'f654c237aa0b3f098512fd1b3027d9a22f1c19b2' }}
 
 jobs:
   build:
@@ -67,33 +73,30 @@ jobs:
 
       - name: Initialize OpenATV build configuration
         working-directory: openatv-build
-        env:
-          MACHINEBUILD: ${{ inputs.machinebuild }}
         run: |
+          mkdir -p meta-local/conf meta-local/recipes-openatv/enigma2/files
+          cp "$GITHUB_WORKSPACE/builder/meta-local/conf/layer.conf" meta-local/conf/layer.conf
+          cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/enigma2.bbappend" \
+             meta-local/recipes-openatv/enigma2/enigma2.bbappend
+          cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/files/"*.patch \
+             meta-local/recipes-openatv/enigma2/files/
+          test -f meta-local/conf/layer.conf
           make MACHINEBUILD="$MACHINEBUILD" DISTRO=openatv DISTRO_TYPE=release init
 
       - name: Inject local OpenATV recipes and patches
-        env:
-          MACHINEBUILD: ${{ inputs.machinebuild }}
         run: |
           set -e
-          rm -rf openatv-build/meta-local
-          mkdir -p openatv-build/meta-local/conf
-          mkdir -p openatv-build/meta-local/recipes-openatv/enigma2/files
-          cp builder/meta-local/conf/layer.conf openatv-build/meta-local/conf/layer.conf
-          cp builder/meta-local/recipes-openatv/enigma2/enigma2.bbappend \
-             openatv-build/meta-local/recipes-openatv/enigma2/enigma2.bbappend
-          cp builder/meta-local/recipes-openatv/enigma2/files/*.patch \
-             openatv-build/meta-local/recipes-openatv/enigma2/files/
-
-          BUILD_DIR="openatv-build/builds/openatv/release/h3"
+          BUILD_DIR="openatv-build/builds/openatv/release/${MACHINE}"
           CONF="$BUILD_DIR/conf/local.conf"
+          BBLAYERS_CONF="$BUILD_DIR/conf/bblayers.conf"
           test -f "$CONF"
+          test -f "$BBLAYERS_CONF"
+          printf '\nBBLAYERS += "${TOPDIR}/../../../../meta-local"\n' >> "$BBLAYERS_CONF"
           cat >> "$CONF" <<EOF
 
 # Build the pinned OpenATV 8.0 source revision selected by workflow input.
 ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
-SRCREV_pn-enigma2 = "${{ inputs.enigma2_srcrev }}"
+SRCREV_pn-enigma2 = "${ENIGMA2_SRCREV}"
 EOF
 
           echo '--- OpenATV build configuration ---'
@@ -102,11 +105,9 @@ EOF
           git -C openatv-build status --short || true
 
       - name: Build enigma2 IPK
-        env:
-          MACHINEBUILD: ${{ inputs.machinebuild }}
         run: |
           set -o pipefail
-          BUILD_DIR="openatv-build/builds/openatv/release/h3"
+          BUILD_DIR="openatv-build/builds/openatv/release/${MACHINE}"
           cd "$BUILD_DIR"
           source env.source
           bitbake -e enigma2 | grep -F '0001-openatv-prs-drain-refill-timed-pause.patch'
@@ -117,7 +118,7 @@ EOF
         run: |
           set -e
           mkdir -p artifact-openatv
-          find openatv-build/builds/openatv/release/h3/tmp/deploy \
+          find "openatv-build/builds/openatv/release/${MACHINE}/tmp/deploy" \
             -type f -name 'enigma2*.ipk' -exec cp -v {} artifact-openatv/ \;
           test -n "$(find artifact-openatv -type f -name 'enigma2*.ipk' -print -quit)"
           cp openatv-bitbake.log artifact-openatv/
@@ -126,6 +127,6 @@ EOF
       - name: Upload OpenATV IPK
         uses: actions/upload-artifact@v4
         with:
-          name: openatv-8.0-enigma2-${{ inputs.machinebuild }}
+          name: openatv-8.0-enigma2-${{ env.MACHINEBUILD }}
           path: artifact-openatv/
           if-no-files-found: error
