@@ -1,8 +1,12 @@
 name: Build OpenATV 8.0 enigma2 IPK
 
-# Builds the OpenATV enigma2 package for the Multibox Twin. The source tree
-# and local layer are taken from this repository, so the generated package
-# contains the PRS recovery and millisecond SeekBar changes.
+# Builds the OpenATV 8.0 enigma2 package for the Novaler Multibox 4K
+# (MACHINE=multibox, MACHINEBUILD=novaler4k). The source tree and local layer
+# come from this repository, so the generated package contains the PRS
+# recovery and millisecond SeekBar changes.
+#
+# The build environment is oe-alliance/build-enviroment branch 6.0
+# (openembedded-core wrynose), which is what OpenATV 8.0 is built from.
 
 on:
   push:
@@ -13,15 +17,16 @@ on:
       machinebuild:
         description: OpenATV machine build name
         required: true
-        default: novatwin
+        default: novaler4k
       enigma2_srcrev:
         description: OpenATV enigma2 8.0 commit
         required: true
         default: f654c237aa0b3f098512fd1b3027d9a22f1c19b2
 
 env:
-  BUILDENV_REF: nextp3
-  ENIGMA2_REF: 8.0
+  BUILDENV_REPO: https://github.com/oe-alliance/build-enviroment.git
+  BUILDENV_REF: '6.0'
+  ENIGMA2_REF: '8.0'
   MACHINE: multibox
   MACHINEBUILD: ${{ inputs.machinebuild || 'novaler4k' }}
   ENIGMA2_SRCREV: ${{ inputs.enigma2_srcrev || 'f654c237aa0b3f098512fd1b3027d9a22f1c19b2' }}
@@ -30,6 +35,9 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
+    concurrency:
+      group: openatv-8.0-multibox-sstate
+      cancel-in-progress: false
 
     steps:
       - name: Free disk space
@@ -63,17 +71,27 @@ jobs:
           sudo locale-gen en_US.UTF-8
           sudo ln -sf "$(command -v python3)" /usr/local/bin/python
 
-      - name: Checkout OpenATV build environment
+      - name: Checkout oe-alliance 6.0 build environment
         run: |
-          git clone --branch "${BUILDENV_REF}" --single-branch \
-            https://github.com/openatv/build-enviroment.git openatv-build
+          set -e
+          git clone --branch "${BUILDENV_REF}" --single-branch --depth 1 \
+            "${BUILDENV_REPO}" openatv-build
           cd openatv-build
           git submodule sync --recursive
-          git submodule update --init --recursive
+          git submodule update --init --recursive --depth 1
+
+      - name: Restore sstate cache
+        uses: actions/cache/restore@v4
+        with:
+          path: openatv-build/builds/openatv/sstate-cache
+          key: openatv-6.0-multibox-sstate-${{ github.run_id }}
+          restore-keys: |
+            openatv-6.0-multibox-sstate-
 
       - name: Initialize OpenATV build configuration
         working-directory: openatv-build
         run: |
+          set -e
           mkdir -p meta-local/conf meta-local/recipes-openatv/enigma2/files
           cp "$GITHUB_WORKSPACE/builder/meta-local/conf/layer.conf" meta-local/conf/layer.conf
           cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/enigma2.bbappend" \
@@ -81,7 +99,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/files/"*.patch \
              meta-local/recipes-openatv/enigma2/files/
           test -f meta-local/conf/layer.conf
-          make MACHINEBUILD="$MACHINEBUILD" DISTRO=openatv DISTRO_TYPE=release init
+          make MACHINE="$MACHINE" MACHINEBUILD="$MACHINEBUILD" \
+            DISTRO=openatv DISTRO_TYPE=release init
 
       - name: Inject local OpenATV recipes and patches
         run: |
@@ -91,28 +110,53 @@ jobs:
           BBLAYERS_CONF="$BUILD_DIR/conf/bblayers.conf"
           test -f "$CONF"
           test -f "$BBLAYERS_CONF"
-          printf '\nBBLAYERS += "${TOPDIR}/../../../../meta-local"\n' >> "$BBLAYERS_CONF"
+          grep -q 'meta-local' "$BBLAYERS_CONF"
           cat >> "$CONF" <<EOF
 
           # Build the pinned OpenATV 8.0 source revision selected by workflow input.
           ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
-          SRCREV_pn-enigma2 = "${ENIGMA2_SRCREV}"
+          SRCREV:pn-enigma2 = "${ENIGMA2_SRCREV}"
           EOF
-
           echo '--- OpenATV build configuration ---'
-          grep -n -E '^(MACHINE|MACHINEBUILD|DISTRO|ENIGMA2_URI|SRCREV_pn-enigma2)' \
+          grep -n -E '^(MACHINE|MACHINEBUILD|DISTRO)' \
             "$BUILD_DIR/conf/"*.conf "$CONF" || true
-          git -C openatv-build status --short || true
+          grep -n -E '^(ENIGMA2_URI|SRCREV:pn-enigma2)' "$CONF" || true
+          echo '--- BBLAYERS ---'
+          grep -n -E 'meta-local|meta-maxytec|openembedded-core' "$BBLAYERS_CONF" || true
+
+      - name: Verify recipe and patches
+        run: |
+          set -e
+          BUILD_DIR="openatv-build/builds/openatv/release/${MACHINE}"
+          cd "$BUILD_DIR"
+          source env.source
+          bitbake -e enigma2 > "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
+          grep -E '^(MACHINE|MACHINEBUILD|DISTRO_VERSION|SRCREV|PV)=' \
+            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt" | sort -u
+          grep -q "^SRCREV=\"${ENIGMA2_SRCREV}\"" "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
+          grep -qF '0001-openatv-prs-drain-refill-timed-pause.patch' \
+            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
+          grep -qF '0002-openatv-seekbar-show-milliseconds.patch' \
+            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
+          echo 'Recipe resolves to the pinned OpenATV 8.0 revision with both patches.'
 
       - name: Build enigma2 IPK
         run: |
+          set -e
           set -o pipefail
           BUILD_DIR="openatv-build/builds/openatv/release/${MACHINE}"
           cd "$BUILD_DIR"
           source env.source
-          bitbake -e enigma2 | grep -F '0001-openatv-prs-drain-refill-timed-pause.patch'
-          bitbake -e enigma2 | grep -F '0002-openatv-seekbar-show-milliseconds.patch'
-          bitbake enigma2 2>&1 | tee "$GITHUB_WORKSPACE/openatv-bitbake.log"
+          timeout --signal=TERM --kill-after=60s 290m \
+            bitbake enigma2 2>&1 | tee "$GITHUB_WORKSPACE/openatv-bitbake.log"
+
+      - name: Save sstate cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: openatv-build/builds/openatv/sstate-cache
+          key: openatv-6.0-multibox-sstate-${{ github.run_id }}
 
       - name: Collect IPK artifact
         run: |
@@ -130,3 +174,13 @@ jobs:
           name: openatv-8.0-enigma2-${{ env.MACHINEBUILD }}
           path: artifact-openatv/
           if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openatv-8.0-build-log-${{ github.run_id }}
+          path: |
+            openatv-bitbake.log
+            enigma2-bitbake-env.txt
+          if-no-files-found: ignore
