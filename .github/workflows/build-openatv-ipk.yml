@@ -261,6 +261,28 @@ jobs:
           echo '--- BBLAYERS ---'
           grep -n -E 'meta-local|meta-maxytec|openembedded-core' "$BBLAYERS_CONF" || true
 
+      - name: Fix OpenATV 6.0 base-files dash incompatibility
+        run: |
+          set -e
+          F="openatv-build/meta-oe-alliance/meta-oe/recipes-core/base-files/base-files_3.0.14.bbappend"
+          test -f "$F"
+          python3 - "$F" <<'PY'
+          import pathlib, sys
+
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          old = r"echo -e ${MTD_BOOTFS} | perl -pe 's:(mtd)(\d):${1}block$2:'"
+          new = r"printf '%s\n' ${MTD_BOOTFS} | perl -pe 's:(mtd)(\d):${1}block$2:'"
+          if old in text:
+              path.write_text(text.replace(old, new, 1))
+              print("patched base-files BOOTFS_BLOCK: echo -e -> printf (dash compatible)")
+          elif new in text:
+              print("base-files BOOTFS_BLOCK already dash compatible")
+          else:
+              raise SystemExit("base-files BOOTFS_BLOCK pattern not found")
+          PY
+          grep -n 'BOOTFS_BLOCK=' "$F"
+
       - name: Verify recipe and patches
         id: verify
         run: |
