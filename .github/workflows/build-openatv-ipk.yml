@@ -1,0 +1,131 @@
+name: Build OpenATV 8.0 enigma2 IPK
+
+# Builds the OpenATV enigma2 package for the Multibox Twin. The source tree
+# and local layer are taken from this repository, so the generated package
+# contains the PRS recovery and millisecond SeekBar changes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machinebuild:
+        description: OpenATV machine build name
+        required: true
+        default: novatwin
+      enigma2_srcrev:
+        description: OpenATV enigma2 8.0 commit
+        required: true
+        default: f654c237aa0b3f098512fd1b3027d9a22f1c19b2
+
+env:
+  BUILDENV_REF: 4.0
+  ENIGMA2_REF: 8.0
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 16384
+          temp-reserve-mb: 512
+          swap-size-mb: 4096
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - name: Checkout builder files
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gawk wget git diffstat unzip texinfo gcc build-essential chrpath \
+            socat cpio python3 python3-pip python3-pexpect xz-utils debianutils \
+            iputils-ping python3-git python3-jinja2 libsdl1.2-dev xterm \
+            python3-subunit mesa-common-dev zstd liblz4-tool file locales \
+            libncurses5-dev libncursesw5-dev rsync bc lz4 fakeroot \
+            python3-websockets python3-newt subversion sshpass zip cmake \
+            coreutils default-jre-headless rpcsvc-proto gettext
+          sudo locale-gen en_US.UTF-8
+          sudo ln -sf "$(command -v python3)" /usr/local/bin/python
+
+      - name: Checkout OpenATV build environment
+        run: |
+          git clone --branch "${BUILDENV_REF}" --single-branch \
+            https://github.com/openatv/build-enviroment.git openatv-build
+          cd openatv-build
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Initialize OpenATV build configuration
+        working-directory: openatv-build
+        env:
+          MACHINEBUILD: ${{ inputs.machinebuild }}
+        run: |
+          make MACHINEBUILD="$MACHINEBUILD" DISTRO=openatv DISTRO_TYPE=release init
+
+      - name: Inject local OpenATV recipes and patches
+        env:
+          MACHINEBUILD: ${{ inputs.machinebuild }}
+        run: |
+          set -e
+          rm -rf openatv-build/meta-local
+          mkdir -p openatv-build/meta-local/conf
+          mkdir -p openatv-build/meta-local/recipes-openatv/enigma2/files
+          cp builder/meta-local/conf/layer.conf openatv-build/meta-local/conf/layer.conf
+          cp builder/meta-local/recipes-openatv/enigma2/enigma2.bbappend \
+             openatv-build/meta-local/recipes-openatv/enigma2/enigma2.bbappend
+          cp builder/meta-local/recipes-openatv/enigma2/files/*.patch \
+             openatv-build/meta-local/recipes-openatv/enigma2/files/
+
+          BUILD_DIR="openatv-build/builds/openatv/release/h3"
+          CONF="$BUILD_DIR/conf/local.conf"
+          test -f "$CONF"
+          cat >> "$CONF" <<EOF
+
+# Build the pinned OpenATV 8.0 source revision selected by workflow input.
+ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
+SRCREV_pn-enigma2 = "${{ inputs.enigma2_srcrev }}"
+EOF
+
+          echo '--- OpenATV build configuration ---'
+          grep -n -E '^(MACHINE|MACHINEBUILD|DISTRO|ENIGMA2_URI|SRCREV_pn-enigma2)' \
+            "$BUILD_DIR/conf/"*.conf "$CONF" || true
+          git -C openatv-build status --short || true
+
+      - name: Build enigma2 IPK
+        env:
+          MACHINEBUILD: ${{ inputs.machinebuild }}
+        run: |
+          set -o pipefail
+          BUILD_DIR="openatv-build/builds/openatv/release/h3"
+          cd "$BUILD_DIR"
+          source env.source
+          bitbake -e enigma2 | grep -F '0001-openatv-prs-drain-refill-timed-pause.patch'
+          bitbake -e enigma2 | grep -F '0002-openatv-seekbar-show-milliseconds.patch'
+          bitbake enigma2 2>&1 | tee "$GITHUB_WORKSPACE/openatv-bitbake.log"
+
+      - name: Collect IPK artifact
+        run: |
+          set -e
+          mkdir -p artifact-openatv
+          find openatv-build/builds/openatv/release/h3/tmp/deploy \
+            -type f -name 'enigma2*.ipk' -exec cp -v {} artifact-openatv/ \;
+          test -n "$(find artifact-openatv -type f -name 'enigma2*.ipk' -print -quit)"
+          cp openatv-bitbake.log artifact-openatv/
+          sha256sum artifact-openatv/*
+
+      - name: Upload OpenATV IPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: openatv-8.0-enigma2-${{ inputs.machinebuild }}
+          path: artifact-openatv/
+          if-no-files-found: error
