@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenATV seekbar update <opencode@localhost>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] OpenATV: show millisecond precision in SeekBar
+
+Keep the seekbar display backed by the original 90 kHz PTS values while
+formatting target and length as H:MM:SS.mmm. Widen the built-in seekbar labels
+so the millisecond values remain visible.
+
+---
+diff --git a/lib/python/Screens/InfoBarGenerics.py b/lib/python/Screens/InfoBarGenerics.py
+index bb90c73..12b1b21 100644
+--- a/lib/python/Screens/InfoBarGenerics.py
++++ b/lib/python/Screens/InfoBarGenerics.py
+@@ -861,15 +861,15 @@ class InfoBarNumberZap:
+ class SeekBar(Screen):
+ 	skin = """
+ 	<screen name="SeekBar" position="center,10" size="800,50" flags="wfNoBorder" resolution="1280,720">
+-		<widget name="target" position="10,10" size="100,20" font="Regular;20" horizontalAlignment="right" transparent="1" verticalAlignment="center" />
+-		<widget source="session.CurrentService" render="PositionGauge" position="120,10" size="e-240,20" foregroundColor="#000000CF" transparent="1">
++		<widget name="target" position="10,10" size="150,20" font="Regular;20" horizontalAlignment="right" transparent="1" verticalAlignment="center" />
++		<widget source="session.CurrentService" render="PositionGauge" position="170,10" size="e-340,20" foregroundColor="#000000CF" transparent="1">
+ 			<convert type="ServicePosition">Gauge</convert>
+ 		</widget>
+-		<widget source="session.CurrentService" render="Progress" position="120,18" size="e-240,4" backgroundColor="#000000CF" borderWidth="0" foregroundColor="#0000CF00" zPosition="+1">
++		<widget source="session.CurrentService" render="Progress" position="170,18" size="e-340,4" backgroundColor="#000000CF" borderWidth="0" foregroundColor="#0000CF00" zPosition="+1">
+ 			<convert type="ServicePosition">Position</convert>
+ 		</widget>
+ 		<widget name="cursor" position="0,0" size="8,18" pixmap="sliders/position_arrow.png" alphatest="blend" zPosition="+2" />
+-		<widget name="length" position="e-110,10" size="100,20" font="Regular;20" transparent="1" verticalAlignment="center" />
++		<widget name="length" position="e-160,10" size="150,20" font="Regular;20" transparent="1" verticalAlignment="center" />
+ 	</screen>"""
+ 
+ 	ARROW_TRADITIONAL = "t"
+@@ -1019,15 +1019,23 @@ class SeekBar(Screen):
+ 		print("[InfoBarGenerics] SeekBar: The SeekBar playback has reached the end of file, exiting.")
+ 		self.close()
+ 
++	@staticmethod
++	def formatSeekTime(pts):
++		# PTS uses a 90 kHz clock. Keep millisecond precision in the UI
++		# instead of truncating the position to whole seconds.
++		total_ms = max(0, int(pts) * 1000 // 90000)
++		hours, remainder = divmod(total_ms, 3600000)
++		minutes, remainder = divmod(remainder, 60000)
++		seconds, milliseconds = divmod(remainder, 1000)
++		return f"{hours}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
++
+ 	def updateCursor(self):
+ 		length = self.seek.getLength()[1] if self.length is None else self.length
+-		target = self.target // 90000
+-		self["target"].setText(f"{target // 60}:{target % 60:02d}")
++		self["target"].setText(self.formatSeekTime(self.target))
+ 		cursorX = self.gaugeX + (self.target * self.gaugeW / length) - self.cursorC
+ 		self["cursor"].moveTo(cursorX, self.cursorY, 1)
+ 		self["cursor"].startMoving()
+-		length //= 90000
+-		self["length"].setText(f"{length // 60}:{length % 60:02d}")
++		self["length"].setText(self.formatSeekTime(length))
+ 
+ 	def screenShown(self):
+ 		for component in self.activeComponents:
