@@ -235,8 +235,6 @@ jobs:
              meta-local/recipes-openatv/enigma2/enigma2.bbappend
           cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/files/"*.patch \
              meta-local/recipes-openatv/enigma2/files/
-          cp "$GITHUB_WORKSPACE/builder/meta-local/recipes-openatv/enigma2/files/skin_user_Aglare.xml" \
-             meta-local/recipes-openatv/enigma2/files/
           test -f meta-local/conf/layer.conf
           make MACHINE="$MACHINE" MACHINEBUILD="$MACHINEBUILD" \
             DISTRO=openatv DISTRO_TYPE=release init
@@ -322,11 +320,7 @@ jobs:
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
           grep -qF '0002-openatv-seekbar-show-milliseconds.patch' \
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
-          grep -qF '0003-openatv-timeshift-show-milliseconds.patch' \
-            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
-          grep -qF 'skin_user_Aglare.xml' \
-            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
-          echo 'Recipe resolves to the pinned OpenATV 8.0 revision with the recovery, SeekBar and Timeshift patches.'
+          echo 'Recipe resolves to the pinned OpenATV 8.0 revision with both patches.'
 
       - name: Build enigma2 IPK
         id: build
