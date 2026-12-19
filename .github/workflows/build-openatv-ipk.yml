@@ -328,6 +328,8 @@ jobs:
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
           grep -qF '0002-openatv-seekbar-show-milliseconds.patch' \
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
+          grep -qF '0003-openatv-hisilicon-wqhd-canvas.patch' \
+            "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
           python3 - "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt" <<'PY'
           import re, sys
 
@@ -345,7 +347,7 @@ jobs:
           assert value("E2EGL_GLES_DISTROS") == "openatv", value("E2EGL_GLES_DISTROS")
           print("EGL enabled:", "e2egl skins1440", "--with-egl", "E2EGL_GLES_DISTROS=openatv")
           PY
-          echo 'Recipe resolves to the pinned OpenATV 8.0-next revision with both patches and EGL/GLES WQHD enabled.'
+          echo 'Recipe resolves to the pinned OpenATV 8.0-next revision with PRS, SeekBar, HiSilicon WQHD surface scaling, and EGL/GLES enabled.'
 
       - name: Build enigma2 IPK
         id: build

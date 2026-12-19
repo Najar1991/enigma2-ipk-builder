@@ -1,0 +1,79 @@
+From: OpenATV WQHD support <builder@example.invalid>
+Subject: [PATCH] gEGLDC: keep HiSilicon EGL surface at native framebuffer size
+
+HiSilicon framebuffer drivers on the Novaler Multibox 4K expose a 1920x1080
+framebuffer and reject FBIOPUT_VSCREENINFO requests for a 2560x1440 skin
+canvas. Keep the skin's logical canvas at its configured resolution while
+creating the EGL window at the framebuffer's actual size. The existing gEGLDC
+surface-to-canvas coordinate mapping scales drawing into that window.
+
+Without this, fbClass::SetMode leaves its requested screeninfo in place when
+the ioctl fails, and gEGLDC passes the unsupported 2560x1440 dimensions to
+HisiliconWindowProvider. eglCreateWindowSurface then fails and OpenATV falls
+back from GLES.
+
+Upstream-Status: Pending
+--- a/lib/gdi/egl/gegldc.cpp
++++ b/lib/gdi/egl/gegldc.cpp
+@@ -5386,6 +5386,7 @@
+ 
+ gEGLDC::gEGLDC(INativeWindowProvider* window_provider, int width, int height) : gMainDC(), m_fb(nullptr) {
+ 	int xres = width, yres = height, bpp = 32;
++	int surface_xres = width, surface_yres = height;
+ 
+ #ifdef DREAMNEXTGEN
+ 	setenv("DREAM_GE2D_SURFACE_ACCEL", "1", 0);
+@@ -5422,12 +5423,26 @@
+ 		}
+ 		// The boot loader may leave the framebuffer at 16 bpp, but the EGL configs are RGBA8888.
+ 		bpp = 32;
++#ifdef HAVE_HISILICON_EGL
++		if (m_fb && m_fb->Available()) {
++			// Keep the logical canvas independent from HiSilicon fb0. This driver
++			// rejects WQHD framebuffer modes and retains the rejected request in
++			// fbClass::screeninfo, so use the existing native mode for EGL.
++			m_fb->getMode(surface_xres, surface_yres, bpp);
++			if (xres <= surface_xres && yres <= surface_yres) {
++				m_fb->SetMode(xres, yres, bpp);
++				m_fb->getMode(surface_xres, surface_yres, bpp);
++			}
++			eDebug("[gEGLDC] Hisi logical canvas %dx%d, native framebuffer %dx%d", xres, yres, surface_xres, surface_yres);
++		}
++#else
+ #if defined(DREAMNEXTGEN) || defined(HAVE_VUPLUS_MIPSEL_EGL) || defined(HAVE_AMLOGIC_FBDEV) || defined(HAVE_HISILICON_EGL) || defined(HAVE_DREAMBCM_EGL) || defined(HAVE_NXPL_EGL) || defined(HAVE_V3DPLATFORM_EGL)
+ 		if (m_fb && m_fb->Available()) {
+ 			m_fb->SetMode(xres, yres, bpp);
+ 			m_fb->getMode(xres, yres, bpp);
+ 		}
+ #endif
++#endif
+ 		width = xres;
+ 		height = yres;
+ #if defined(DREAMNEXTGEN) || defined(HAVE_AMLOGIC_FBDEV)
+@@ -5452,8 +5467,13 @@
+ 	m_window_provider = window_provider;
+ 	m_width = width;
+ 	m_height = height;
++#ifdef HAVE_HISILICON_EGL
++	m_surface_width = surface_xres;
++	m_surface_height = surface_yres;
++#else
+ 	m_surface_width = width;
+ 	m_surface_height = height;
++#endif
+ #ifdef HAVE_VUPLUS_EGL
+ 	m_video_mode_surface_active = true;
+ #else
+@@ -5668,6 +5688,12 @@
+ 			surface_yres = mode_yres;
+ 		}
+ 	}
++#elif defined(HAVE_HISILICON_EGL)
++	// Keep the EGL window at fb0's native size while allowing a larger skin canvas.
++	if (m_surface_width > 0 && m_surface_height > 0) {
++		surface_xres = m_surface_width;
++		surface_yres = m_surface_height;
++	}
+ #endif
+ 
+ 	const bool surface_size_changed = m_surface_width != surface_xres || m_surface_height != surface_yres;

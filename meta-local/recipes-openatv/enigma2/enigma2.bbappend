@@ -9,4 +9,5 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI:append:openatv = " \
     file://0001-openatv-prs-drain-refill-timed-pause.patch \
     file://0002-openatv-seekbar-show-milliseconds.patch \
+    file://0003-openatv-hisilicon-wqhd-canvas.patch \
 "
