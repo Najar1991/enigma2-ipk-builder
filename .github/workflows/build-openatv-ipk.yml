@@ -1,12 +1,13 @@
-name: Build OpenATV 8.0 enigma2 IPK
+name: Build OpenATV 8.0-next enigma2 IPK
 
-# Builds the OpenATV 8.0 enigma2 package for the Novaler Multibox 4K
+# Builds the OpenATV 8.0-next enigma2 package for the Novaler Multibox 4K
 # (MACHINE=multibox, MACHINEBUILD=novaler4k). The source tree and local layer
 # come from this repository, so the generated package contains the PRS
-# recovery and millisecond SeekBar changes.
+# recovery and SeekBar patches, plus OpenATV's native EGL/GLES (gEGLDC)
+# backend with HiSilicon window provider and WQHD skin support.
 #
 # The build environment is oe-alliance/build-enviroment branch 6.0
-# (openembedded-core wrynose), which is what OpenATV 8.0 is built from.
+# (openembedded-core wrynose), which is what OpenATV 8.0-next is built from.
 
 on:
   push:
@@ -19,17 +20,17 @@ on:
         required: true
         default: novaler4k
       enigma2_srcrev:
-        description: OpenATV enigma2 8.0 commit
+        description: OpenATV enigma2 8.0-next commit
         required: true
-        default: f654c237aa0b3f098512fd1b3027d9a22f1c19b2
+        default: ce26fe9251cc5a6a24ee59d7f2b28b3d0d6eea3a
 
 env:
   BUILDENV_REPO: https://github.com/oe-alliance/build-enviroment.git
   BUILDENV_REF: '6.0'
-  ENIGMA2_REF: '8.0'
+  ENIGMA2_REF: '8.0-next'
   MACHINE: multibox
   MACHINEBUILD: ${{ inputs.machinebuild || 'novaler4k' }}
-  ENIGMA2_SRCREV: ${{ inputs.enigma2_srcrev || 'f654c237aa0b3f098512fd1b3027d9a22f1c19b2' }}
+  ENIGMA2_SRCREV: ${{ inputs.enigma2_srcrev || 'ce26fe9251cc5a6a24ee59d7f2b28b3d0d6eea3a' }}
 
 jobs:
   build:
@@ -250,9 +251,16 @@ jobs:
           grep -q 'meta-local' "$BBLAYERS_CONF"
           cat >> "$CONF" <<EOF
 
-          # Build the pinned OpenATV 8.0 source revision selected by workflow input.
+          # Build the pinned OpenATV 8.0-next source revision selected by workflow input.
           ENIGMA2_URI = "git://github.com/openatv/enigma2.git;protocol=https;branch=${ENIGMA2_REF}"
           SRCREV:pn-enigma2 = "${ENIGMA2_SRCREV}"
+
+          # Enable OpenATV's native EGL/GLES OSD backend (gEGLDC) with the
+          # HiSilicon window provider and WQHD (2560x1440) skin canvas support.
+          ENABLE_E2EGL = "1"
+          # e2egl-gles stages the vendor EGL/GLES2 headers and pkg-config files
+          # from OpenATV's Mali driver; openatv is not in its default distro list.
+          E2EGL_GLES_DISTROS = "openatv"
           EOF
           echo '--- OpenATV build configuration ---'
           grep -n -E '^(MACHINE|MACHINEBUILD|DISTRO)' \
@@ -320,7 +328,24 @@ jobs:
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
           grep -qF '0002-openatv-seekbar-show-milliseconds.patch' \
             "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt"
-          echo 'Recipe resolves to the pinned OpenATV 8.0 revision with both patches.'
+          python3 - "$GITHUB_WORKSPACE/enigma2-bitbake-env.txt" <<'PY'
+          import re, sys
+
+          lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+
+          def value(name):
+              pat = re.compile(r"^" + re.escape(name) + r'="(.*)"$')
+              vals = [m.group(1) for line in lines if (m := pat.match(line))]
+              return vals[-1] if vals else ""
+
+          features = value("MACHINE_FEATURES").split()
+          assert "e2egl" in features, f"e2egl missing from MACHINE_FEATURES: {features}"
+          assert "skins1440" in features, f"skins1440 missing from MACHINE_FEATURES: {features}"
+          assert "--with-egl" in value("EXTRA_OECONF").split(), value("EXTRA_OECONF")
+          assert value("E2EGL_GLES_DISTROS") == "openatv", value("E2EGL_GLES_DISTROS")
+          print("EGL enabled:", "e2egl skins1440", "--with-egl", "E2EGL_GLES_DISTROS=openatv")
+          PY
+          echo 'Recipe resolves to the pinned OpenATV 8.0-next revision with both patches and EGL/GLES WQHD enabled.'
 
       - name: Build enigma2 IPK
         id: build
@@ -346,7 +371,7 @@ jobs:
       - name: Upload OpenATV IPK
         uses: actions/upload-artifact@v4
         with:
-          name: openatv-8.0-enigma2-${{ env.MACHINEBUILD }}
+          name: openatv-8.0-next-enigma2-${{ env.MACHINEBUILD }}
           path: artifact-openatv/
           if-no-files-found: error
 
