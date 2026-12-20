@@ -1,7 +1,37 @@
 # Known-good enigma2 builds
 
-Reference record as of **2026-12-05**. These are separate targets with separate
+Reference record as of **2026-12-20**. These are separate targets with separate
 ABIs: keep their recipes, patches, and workflows on their own branches.
+
+## OpenATV 8.0-next — WQHD EGL validated on the receiver
+
+- Git branch / workflow revision: `openatv-8.0-prs` at `4415238`
+- GitHub Actions run: [50556067734](https://github.com/Najar1991/enigma2-ipk-builder/actions/runs/50556067734) — **success**
+- Artifact: `openatv-8.0-next-enigma2-novaler4k`
+  (artifact ID `17337652986`)
+- Inputs: `MACHINE=multibox`, `MACHINEBUILD=novaler4k`, `DISTRO=openatv`,
+  enigma2 `ce26fe9251cc5a6a24ee59d7f2b28b3d0d6eea3a` (8.0-next)
+- Build base: oe-alliance/build-enviroment `6.0`, with `ENABLE_E2EGL=1` and
+  `E2EGL_GLES_DISTROS="openatv"`.
+- Required patches: `0001-openatv-prs-drain-refill-timed-pause.patch`,
+  `0002-openatv-seekbar-show-milliseconds.patch`, and
+  `0003-openatv-hisilicon-wqhd-canvas.patch` in
+  `meta-local/recipes-openatv/enigma2/files/`.
+- IPK: `enigma2_8.0.1+git36451+ce26fe90+ce26fe9251-r1_novaler4k.ipk`,
+  SHA-256 `887d74fba5225e48670474fd967998933b4d2dfcfcbfd3eee6641f99492fffc9`.
+- Receiver validation: installed on the Novaler Multibox 4K with the Aglare
+  WQHD skin (2560x1440 canvas). EGL/GLES is active (`/dev/mali` and
+  `/usr/lib/libMali.so` mapped, `e2egl` OSD capture socket present); the
+  captured 1920x1080 output contains the full WQHD canvas with no right-edge
+  clipping, and the main menu renders completely. PRS and TimeshiftSync
+  markers remain in the binary.
+- Why patch 0003 is required: this HiSilicon fb0 rejects
+  `FBIOPUT_VSCREENINFO` for 2560x1440, and `fbClass` retains the rejected mode
+  in `screeninfo`. Without the patch, `eglCreateWindowSurface` receives the
+  unsupported 2560x1440 window size, fails with `EGL_BAD_ALLOC`, and OpenATV
+  falls back from GLES. The patch keeps the logical canvas at the skin
+  resolution while creating the EGL window at the native 1920x1080
+  framebuffer, so `gEGLDC` scales the canvas into it like OpenPLi.
 
 ## OpenPLi Wrynose — validated on the receiver
 
