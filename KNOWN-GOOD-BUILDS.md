@@ -6,7 +6,18 @@ workflows on their own branches.
 
 ## OpenPLi Wrynose — native builder (`native-wrynose`)
 
-- Git branch: `native-wrynose`
+- Git branch / workflow revision: `native-wrynose` at
+  `3a6ba06fe26db031c63b9ea037907fc228e98e4b`
+- GitHub Actions run: [51699780357](https://github.com/Najar1991/enigma2-ipk-builder/actions/runs/51699780357) — **success** (Public 4-core runner, full cold native build + sstate publish)
+- Artifact: `openpli-wrynose-enigma2-multibox-51699780357`
+  (artifact ID `17823763703`, 80 files / 34,376,383 bytes)
+- GitHub artifact archive SHA-256:
+  `28abd94c8643919c25a4fc704e91c0882304d1a7b9978c1663a4aa778e4eefbd`
+- Key IPKs verified by `validate-ipks.py`:
+  - `enigma2_3.14+git22261+4bdbe530+4bdbe5395a-r0_multibox.ipk` (`990ad5f475f1e7e2b71eb762c2a18ca1eebe645d82e96f92284c461f3281da06`)
+  - `kernel-module-dmxcsa-4.4.176_2.0-r0_multibox.ipk` (`dbf8263cbb4c78a7816fa4d67e35b41cf1315195abdac21f03a8ffd3f500c32b`)
+  - `dmxcsa_2.0-r0_multibox.ipk`
+  - `enigma2-plugin-systemplugins-servicehisilicon_git23+aef44fc0+aef44fc650-r0_multibox.ipk` (`eed0f77f223133a102b4b17f96b10841537a6c267fbcb197535d6b15d3fe4278`)
 - Base: native `OpenPLi/openpli-oe-core` `wrynose` at
   `e3c8bc171268a1517babfed219ecce089d55a267` (8 pinned submodules, BitBake
   `2.18.0`, `openembedded-core` `1dc4b909...`, `meta-openembedded` `e720cf76...`)
@@ -24,9 +35,15 @@ workflows on their own branches.
   `ram-timeshift-prs.patch`, `mixaudio-timeshift-sync.patch`, and
   `egl-novaler4k.patch` in `meta-local/recipes-openpli/enigma2/files/`
 - Package validation: `.github/scripts/validate-ipks.py` against
-  `.github/package-baseline.json` (verifies clean `opkg` upgradeability without
-  `--force-install` / `--force-reinstall`)
-- Status: pending first green GitHub Actions run and on-box verification.
+  `.github/package-baseline.json` — **PASSED** (79 shipped packages, 4,628
+  built package names, 32 versioned strict deps, 5 versioned recommends,
+  293 flat `.pyc` / 0 `__pycache__`, MixAudio SWIG API OK, Mali EGL
+  `gEGLDC=179`/`HisiWindowProvider=15`/`gFBDC=0`, DmxCSA client + `dmxcsa.ko`
+  + init script OK; clean `opkg` upgradeability without `--force-install` /
+  `--force-reinstall`)
+- Sstate cache: published to Release `sstate-cache-multibox`
+  (`sstate-51699780357-1.tar.part00..02`, ~4.45 GiB)
+- Status: **CI green & fully validated**; ready for on-box verification.
 
 ## OpenPLi Wrynose — legacy hybrid build (superseded, validated on receiver)
 
