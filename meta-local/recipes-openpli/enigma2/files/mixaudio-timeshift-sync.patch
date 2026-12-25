@@ -1,8 +1,8 @@
 diff --git a/lib/dvb/dvb.cpp b/lib/dvb/dvb.cpp
-index 25336db..1c7d6a0 100644
+index 1090af0..7ed3277 100644
 --- a/lib/dvb/dvb.cpp
 +++ b/lib/dvb/dvb.cpp
-@@ -2455,6 +2455,20 @@ void eDVBChannel::forceSourcePosition(off_t offset)
+@@ -2460,6 +2460,20 @@ void eDVBChannel::forceSourcePosition(off_t offset)
  		m_pvr_thread->forcePosition(offset);
  }
  
@@ -36,7 +36,7 @@ index b0d5a70..d0f1472 100644
  	int getUseCount() { return m_use_count; }
  
 diff --git a/lib/dvb/idvb.h b/lib/dvb/idvb.h
-index da73202..d9f640b 100644
+index bdd42f2..d9caece 100644
 --- a/lib/dvb/idvb.h
 +++ b/lib/dvb/idvb.h
 @@ -693,6 +693,7 @@ public:
@@ -48,10 +48,10 @@ index da73202..d9f640b 100644
  
  class iDVBSectionReader;
 diff --git a/lib/service/eramserviceplay.cpp b/lib/service/eramserviceplay.cpp
-index 468bf8a..9df2370 100644
+index 03f79ea..5c11261 100644
 --- a/lib/service/eramserviceplay.cpp
 +++ b/lib/service/eramserviceplay.cpp
-@@ -260,6 +260,23 @@ RESULT eRamServicePlay::saveTimeshiftFile() {
+@@ -229,6 +229,28 @@ RESULT eRamServicePlay::saveTimeshiftFile() {
  	return 0;
  }
  
@@ -61,14 +61,19 @@ index 468bf8a..9df2370 100644
 +		return -1;
 +	const off_t offset = m_ram_ring->findDelayOffset((pts_t)milliseconds * 90);
 +	ePtr<iDVBPVRChannel> channel;
-+	if (offset < 0 || m_service_handler_timeshift.getPVRChannel(channel) || !channel)
++	if (offset < 0 || offset < m_ram_ring->getMinOffset()
++		|| m_service_handler_timeshift.getPVRChannel(channel) || !channel)
 +		return -1;
 +	eDebug("[eRamServicePlay] Synchronization seek: delay=%d ms, offset=%lld", milliseconds, (long long)offset);
 +	const RESULT result = channel->seekSourcePosition(offset);
-+	// An explicit synchronization seek supersedes the old recovery position.
-+	// Otherwise the post-gap check can wait for a timestamp we just skipped.
-+	if (!result)
++	// An explicit synchronization seek supersedes any stale lap flag and
++	// old recovery position so neither watchdog nor PRS fights the new offset.
++	if (!result) {
++		if (m_ts_source)
++			m_ts_source->clearLapped(offset);
 +		resetRecoveryState();
++		clearHealthySyncDelay();
++	}
 +	return result;
 +}
 +
@@ -76,7 +81,7 @@ index 468bf8a..9df2370 100644
  	if (!m_ram_ring)
  		return eDVBServicePlay::createTsSource(ref);
 diff --git a/lib/service/eramserviceplay.h b/lib/service/eramserviceplay.h
-index 223f05d..381709c 100644
+index baa6d1b..e13c4eb 100644
 --- a/lib/service/eramserviceplay.h
 +++ b/lib/service/eramserviceplay.h
 @@ -35,6 +35,9 @@ public:
@@ -90,7 +95,7 @@ index 223f05d..381709c 100644
  
  	RESULT timeshift(ePtr<iTimeshiftService>& ptr) override { ptr = this; return 0; }
 diff --git a/lib/service/iservice.h b/lib/service/iservice.h
-index 988c185..e00ca36 100644
+index f944ab0..62342a5 100644
 --- a/lib/service/iservice.h
 +++ b/lib/service/iservice.h
 @@ -668,6 +668,19 @@ public:
