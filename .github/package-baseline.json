@@ -1,0 +1,731 @@
+{
+ "known_versions": {
+  "aio-grab": [
+   "1.0+git74+6540d2d0+6540d2d6e3-r0"
+  ],
+  "aio-grab-dev": [
+   "1.0+git74+6540d2d0+6540d2d6e3-r0"
+  ],
+  "alsa-conf": [
+   "1.2.15.3-r0"
+  ],
+  "avahi-dev": [
+   "0.8-r0"
+  ],
+  "cdrkit-dev": [
+   "1.1.11-r0"
+  ],
+  "dmxcsa": [
+   "2.0-r0"
+  ],
+  "dvd+rw-tools": [
+   "7.1-r4"
+  ],
+  "dvd+rw-tools-dev": [
+   "7.1-r4"
+  ],
+  "dvdauthor": [
+   "0.7.2-git416+fe8fe350+fe8fe3578f-r0"
+  ],
+  "dvdauthor-dev": [
+   "0.7.2-git416+fe8fe350+fe8fe3578f-r0"
+  ],
+  "enigma-info": [
+   "wrynose-r0"
+  ],
+  "enigma2": [
+   "3.14+git22253+99f9db90+99f9db9641-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-boxlogos": [
+   "1.0+gitr28+45a84500+45a845077c-r0"
+  ],
+  "enigma2-boxlogos-dbg": [
+   "1.0+gitr28+45a84500+45a845077c-r0"
+  ],
+  "enigma2-boxlogos-dev": [
+   "1.0+gitr28+45a84500+45a845077c-r0"
+  ],
+  "enigma2-boxlogos-src": [
+   "1.0+gitr28+45a84500+45a845077c-r0"
+  ],
+  "enigma2-dbg": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-dev": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-fonts": [
+   "2020.10.17-r0"
+  ],
+  "enigma2-meta": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-cutlisteditor": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-cutlisteditor-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-dvdburn": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-dvdburn-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-dvdplayer": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-dvdplayer-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-graphmultiepg": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-graphmultiepg-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-mediaplayer": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-mediaplayer-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-mediascanner": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-mediascanner-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-pictureplayer": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-pictureplayer-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-socketmmi": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-extensions-socketmmi-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-skins-e2darkos": [
+   "1.0+git308+49a85a80+49a85a8a7e-r0",
+   "1.0+git313+fde879d0+fde879dca6-r0"
+  ],
+  "enigma2-plugin-skins-e2darkos-dbg": [
+   "1.0+git313+fde879d0+fde879dca6-r0"
+  ],
+  "enigma2-plugin-skins-e2darkos-dev": [
+   "1.0+git313+fde879d0+fde879dca6-r0"
+  ],
+  "enigma2-plugin-skins-magic": [
+   "1.2+git333+d7813190+d781319443-r0"
+  ],
+  "enigma2-plugin-systemplugins-cablescan": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-cablescan-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-commoninterfaceassignment": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-commoninterfaceassignment-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-defaultservicesscanner": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-defaultservicesscanner-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-diseqctester": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-diseqctester-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-fastchannelchange": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-fastchannelchange-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-fastscan": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-fastscan-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-hdmicec": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-hdmicec-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-hotplug": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-hotplug-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-networkwizard": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-networkwizard-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-osd3dsetup": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-osd3dsetup-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-osdpositionsetup": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-osdpositionsetup-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-positionersetup": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-positionersetup-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-satelliteequipmentcontrol": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-satelliteequipmentcontrol-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-satfinder": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-satfinder-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-softwaremanager": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-softwaremanager-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videoclippingsetup": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videoclippingsetup-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videoenhancement": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videoenhancement-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videomode": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videomode-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videotune": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-videotune-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-wirelesslan": [
+   "3.14+git22244+147c86d0+147c86d532-r0",
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-plugin-systemplugins-wirelesslan-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "enigma2-src": [
+   "3.14+git22261+4bdbe530+4bdbe5395a-r0"
+  ],
+  "ethtool": [
+   "6.19-r0"
+  ],
+  "ethtool-dev": [
+   "6.19-r0"
+  ],
+  "font-valis-enigma": [
+   "2009.11.12-r0"
+  ],
+  "genisoimage": [
+   "1.1.11-r0"
+  ],
+  "glibc-gconv-cp1250": [
+   "2.43+git-r0"
+  ],
+  "glibc-gconv-iso8859-15": [
+   "2.43+git-r0"
+  ],
+  "glibc-gconv-utf-16": [
+   "2.43+git-r0"
+  ],
+  "hotplug-e2-helper": [
+   "1.0+git14+68eedb20+68eedb242e-r0"
+  ],
+  "hotplug-e2-helper-dev": [
+   "1.0+git14+68eedb20+68eedb242e-r0"
+  ],
+  "initscripts-dev": [
+   "1.0-r0"
+  ],
+  "kernel-4.4.176": [
+   "4.4.176-r0.0"
+  ],
+  "kernel-module-dmxcsa-4.4.176": [
+   "2.0-r0"
+  ],
+  "libavahi-client3": [
+   "0.8-r0"
+  ],
+  "libavahi-common3": [
+   "0.8-r0"
+  ],
+  "libc6": [
+   "2.43+git0+124e9adcd4-r1",
+   "2.43+git0+562cd7badd-r1"
+  ],
+  "libcrypt2": [
+   "4.5.2-r0"
+  ],
+  "libcrypto3": [
+   "3.5.9-r0"
+  ],
+  "libdreamdvd-dbg": [
+   "1.0+git217+02a0e7c0+02a0e7cb0c-r0"
+  ],
+  "libdreamdvd-dev": [
+   "1.0+git217+02a0e7c0+02a0e7cb0c-r0"
+  ],
+  "libdreamdvd0": [
+   "1.0+git217+02a0e7c0+02a0e7cb0c-r0"
+  ],
+  "libdvbsi++-dbg": [
+   "0.3.9+git130+f3c40ea0+f3c40ea6da-r0"
+  ],
+  "libdvbsi++-dev": [
+   "0.3.9+git130+f3c40ea0+f3c40ea6da-r0"
+  ],
+  "libdvbsi++1": [
+   "0.3.9+git130+f3c40ea0+f3c40ea6da-r0"
+  ],
+  "libfreetype6": [
+   "2.14.3-r0"
+  ],
+  "libfribidi0": [
+   "1.0.16-r0"
+  ],
+  "libgcc1": [
+   "15.3.0-r0"
+  ],
+  "libgif7": [
+   "6.1.2-r0"
+  ],
+  "libglib-2.0-0": [
+   "1:2.88.4-r0",
+   "1:2.88.4-r1"
+  ],
+  "libgomp-dev": [
+   "15.3.0-r0"
+  ],
+  "libgomp1": [
+   "15.3.0-r0"
+  ],
+  "libjpeg62": [
+   "1:3.1.3-r0"
+  ],
+  "libmad-dev": [
+   "0.15.1b-r0"
+  ],
+  "libpng16-16": [
+   "1.6.59-r0"
+  ],
+  "libpython3.14-1.0": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "libsigc-3.0-0": [
+   "3.6.0-r0"
+  ],
+  "libssl3": [
+   "3.5.9-r0"
+  ],
+  "libstdc++-dev": [
+   "15.3.0-r0"
+  ],
+  "libstdc++6": [
+   "15.3.0-r0"
+  ],
+  "libtuxtxt-dbg": [
+   "2.0+git82+14027950+1402795d66-r0"
+  ],
+  "libtuxtxt-dev": [
+   "2.0+git82+14027950+1402795d66-r0"
+  ],
+  "libtuxtxt0": [
+   "2.0+git82+14027950+1402795d66-r0"
+  ],
+  "libtuxtxt32bpp0": [
+   "2.0+git82+14027950+1402795d66-r0"
+  ],
+  "libudfread-dbg": [
+   "1.1.2-git108+b3e69360+b3e6936a23-r0"
+  ],
+  "libudfread-dev": [
+   "1.1.2-git108+b3e69360+b3e6936a23-r0"
+  ],
+  "libudfread0": [
+   "1.1.2-git108+b3e69360+b3e6936a23-r0"
+  ],
+  "libxml2": [
+   "2.15.4-r0"
+  ],
+  "libxml2-dbg": [
+   "2.15.4-r0"
+  ],
+  "libxml2-dev": [
+   "2.15.4-r0"
+  ],
+  "maxytec-mali-multibox": [
+   "1.0-r0"
+  ],
+  "maxytec-mali-multibox-dbg": [
+   "1.0-r0"
+  ],
+  "maxytec-mali-multibox-dev": [
+   "1.0-r0"
+  ],
+  "mjpegtools": [
+   "2.2.1-r0"
+  ],
+  "mjpegtools-dev": [
+   "2.2.1-r0"
+  ],
+  "ofgwrite": [
+   "4.x+git243+f09040b0+f09040bb0d-r0"
+  ],
+  "openssl-dev": [
+   "3.5.9-r0"
+  ],
+  "python3-codecs": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-core": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-crypt": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-dev": [
+   "3.14.11-r0"
+  ],
+  "python3-fcntl": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-logging": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-mmap": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-netclient": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-netifaces": [
+   "0.11.0-r0"
+  ],
+  "python3-netifaces-dev": [
+   "0.11.0-r0"
+  ],
+  "python3-netserver": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-numbers": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-pickle": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-pillow-dev": [
+   "12.2.0-r0"
+  ],
+  "python3-shell": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-threading": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-treq": [
+   "26.7.0-r0"
+  ],
+  "python3-treq-dev": [
+   "26.7.0-r0"
+  ],
+  "python3-twisted-core": [
+   "25.5.0-r0"
+  ],
+  "python3-twisted-dev": [
+   "25.5.0-r0"
+  ],
+  "python3-twisted-web": [
+   "25.5.0-r0"
+  ],
+  "python3-urllib3": [
+   "2.6.3-r0"
+  ],
+  "python3-urllib3-dev": [
+   "2.6.3-r0"
+  ],
+  "python3-wifi": [
+   "0.7.0+git520+8c9b0780+8c9b0785b0-r3"
+  ],
+  "python3-wifi-dev": [
+   "0.7.0+git520+8c9b0780+8c9b0785b0-r3"
+  ],
+  "python3-xml": [
+   "3.14.10-r0",
+   "3.14.11-r0"
+  ],
+  "python3-zopeinterface": [
+   "8.3-r0"
+  ],
+  "python3-zopeinterface-dev": [
+   "8.3-r0"
+  ],
+  "replex": [
+   "0.1.6.8-r0"
+  ],
+  "replex-dev": [
+   "0.1.6.8-r0"
+  ],
+  "update-rc.d": [
+   "0.8+git0+b8f9501050-r0"
+  ],
+  "update-rc.d-dev": [
+   "0.8+git0+b8f9501050-r0"
+  ],
+  "wireless-tools": [
+   "1:30.pre9-r0"
+  ],
+  "wpa-supplicant": [
+   "2.11-r0"
+  ],
+  "wpa-supplicant-dev": [
+   "2.11-r0"
+  ]
+ },
+ "min_built_versions": {
+  "aio-grab": "1.0+git74+6540d2d0+6540d2d6e3-r0",
+  "aio-grab-dev": "1.0+git74+6540d2d0+6540d2d6e3-r0",
+  "alsa-conf": "1.2.15.3-r0",
+  "avahi-dev": "0.8-r0",
+  "cdrkit-dev": "1.1.11-r0",
+  "dmxcsa": "2.0-r0",
+  "dmxcsa-dbg": "2.0-r0",
+  "dmxcsa-dev": "2.0-r0",
+  "dvd+rw-tools": "7.1-r4",
+  "dvd+rw-tools-dev": "7.1-r4",
+  "dvdauthor": "0.7.2-git416+fe8fe350+fe8fe3578f-r0",
+  "dvdauthor-dev": "0.7.2-git416+fe8fe350+fe8fe3578f-r0",
+  "enigma-info": "wrynose-r0",
+  "enigma2": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-boxlogos": "1.0+gitr28+45a84500+45a845077c-r0",
+  "enigma2-boxlogos-dbg": "1.0+gitr28+45a84500+45a845077c-r0",
+  "enigma2-boxlogos-dev": "1.0+gitr28+45a84500+45a845077c-r0",
+  "enigma2-boxlogos-src": "1.0+gitr28+45a84500+45a845077c-r0",
+  "enigma2-dbg": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-dev": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-fonts": "2020.10.17-r0",
+  "enigma2-meta": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-cutlisteditor": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-cutlisteditor-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-dvdburn": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-dvdburn-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-dvdplayer": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-dvdplayer-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-graphmultiepg": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-graphmultiepg-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-mediaplayer": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-mediaplayer-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-mediascanner": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-mediascanner-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-pictureplayer": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-pictureplayer-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-socketmmi": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-extensions-socketmmi-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-skins-e2darkos": "1.0+git313+fde879d0+fde879dca6-r0",
+  "enigma2-plugin-skins-e2darkos-dbg": "1.0+git313+fde879d0+fde879dca6-r0",
+  "enigma2-plugin-skins-e2darkos-dev": "1.0+git313+fde879d0+fde879dca6-r0",
+  "enigma2-plugin-skins-magic": "1.2+git333+d7813190+d781319443-r0",
+  "enigma2-plugin-systemplugins-cablescan": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-cablescan-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-commoninterfaceassignment": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-commoninterfaceassignment-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-defaultservicesscanner": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-defaultservicesscanner-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-diseqctester": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-diseqctester-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-fastchannelchange": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-fastchannelchange-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-fastscan": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-fastscan-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-hdmicec": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-hdmicec-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-hotplug": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-hotplug-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-networkwizard": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-networkwizard-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-osd3dsetup": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-osd3dsetup-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-osdpositionsetup": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-osdpositionsetup-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-positionersetup": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-positionersetup-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-satelliteequipmentcontrol": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-satelliteequipmentcontrol-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-satfinder": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-satfinder-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-servicehisilicon": "git23+aef44fc0+aef44fc650-r0",
+  "enigma2-plugin-systemplugins-servicehisilicon-dbg": "git23+aef44fc0+aef44fc650-r0",
+  "enigma2-plugin-systemplugins-servicehisilicon-dev": "git23+aef44fc0+aef44fc650-r0",
+  "enigma2-plugin-systemplugins-servicehisilicon-src": "git23+aef44fc0+aef44fc650-r0",
+  "enigma2-plugin-systemplugins-softwaremanager": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-softwaremanager-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videoclippingsetup": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videoclippingsetup-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videoenhancement": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videoenhancement-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videomode": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videomode-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videotune": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-videotune-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-wirelesslan": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-plugin-systemplugins-wirelesslan-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "enigma2-src": "3.14+git22261+4bdbe530+4bdbe5395a-r0",
+  "ethtool": "6.19-r0",
+  "ethtool-dev": "6.19-r0",
+  "font-valis-enigma": "2009.11.12-r0",
+  "genisoimage": "1.1.11-r0",
+  "glibc-gconv-cp1250": "2.43+git-r0",
+  "glibc-gconv-iso8859-15": "2.43+git-r0",
+  "glibc-gconv-utf-16": "2.43+git-r0",
+  "hotplug-e2-helper": "1.0+git14+68eedb20+68eedb242e-r0",
+  "hotplug-e2-helper-dev": "1.0+git14+68eedb20+68eedb242e-r0",
+  "initscripts-dev": "1.0-r0",
+  "kernel-4.4.176": "4.4.176-r0.0",
+  "kernel-module-dmxcsa-4.4.176": "2.0-r0",
+  "libavahi-client3": "0.8-r0",
+  "libavahi-common3": "0.8-r0",
+  "libc6": "2.43+git0+562cd7badd-r1",
+  "libcrypt2": "4.5.2-r0",
+  "libcrypto3": "3.5.9-r0",
+  "libdreamdvd-dbg": "1.0+git217+02a0e7c0+02a0e7cb0c-r0",
+  "libdreamdvd-dev": "1.0+git217+02a0e7c0+02a0e7cb0c-r0",
+  "libdreamdvd0": "1.0+git217+02a0e7c0+02a0e7cb0c-r0",
+  "libdvbsi++-dbg": "0.3.9+git130+f3c40ea0+f3c40ea6da-r0",
+  "libdvbsi++-dev": "0.3.9+git130+f3c40ea0+f3c40ea6da-r0",
+  "libdvbsi++1": "0.3.9+git130+f3c40ea0+f3c40ea6da-r0",
+  "libfreetype6": "2.14.3-r0",
+  "libfribidi0": "1.0.16-r0",
+  "libgcc1": "15.3.0-r0",
+  "libgif7": "6.1.2-r0",
+  "libglib-2.0-0": "1:2.88.4-r1",
+  "libgomp-dev": "15.3.0-r0",
+  "libgomp1": "15.3.0-r0",
+  "libjpeg62": "1:3.1.3-r0",
+  "libmad-dev": "0.15.1b-r0",
+  "libpng16-16": "1.6.59-r0",
+  "libpython3.14-1.0": "3.14.11-r0",
+  "libsigc-3.0-0": "3.6.0-r0",
+  "libssl3": "3.5.9-r0",
+  "libstdc++-dev": "15.3.0-r0",
+  "libstdc++6": "15.3.0-r0",
+  "libtuxtxt-dbg": "2.0+git82+14027950+1402795d66-r0",
+  "libtuxtxt-dev": "2.0+git82+14027950+1402795d66-r0",
+  "libtuxtxt0": "2.0+git82+14027950+1402795d66-r0",
+  "libtuxtxt32bpp0": "2.0+git82+14027950+1402795d66-r0",
+  "libudfread-dbg": "1.1.2-git108+b3e69360+b3e6936a23-r0",
+  "libudfread-dev": "1.1.2-git108+b3e69360+b3e6936a23-r0",
+  "libudfread0": "1.1.2-git108+b3e69360+b3e6936a23-r0",
+  "libxml2": "2.15.4-r0",
+  "libxml2-dbg": "2.15.4-r0",
+  "libxml2-dev": "2.15.4-r0",
+  "maxytec-mali-multibox": "1.0-r0",
+  "maxytec-mali-multibox-dbg": "1.0-r0",
+  "maxytec-mali-multibox-dev": "1.0-r0",
+  "mjpegtools": "2.2.1-r0",
+  "mjpegtools-dev": "2.2.1-r0",
+  "ofgwrite": "4.x+git243+f09040b0+f09040bb0d-r0",
+  "openssl-dev": "3.5.9-r0",
+  "python3-codecs": "3.14.11-r0",
+  "python3-core": "3.14.11-r0",
+  "python3-crypt": "3.14.11-r0",
+  "python3-dev": "3.14.11-r0",
+  "python3-fcntl": "3.14.11-r0",
+  "python3-logging": "3.14.11-r0",
+  "python3-mmap": "3.14.11-r0",
+  "python3-netclient": "3.14.11-r0",
+  "python3-netifaces": "0.11.0-r0",
+  "python3-netifaces-dev": "0.11.0-r0",
+  "python3-netserver": "3.14.11-r0",
+  "python3-numbers": "3.14.11-r0",
+  "python3-pickle": "3.14.11-r0",
+  "python3-pillow-dev": "12.2.0-r0",
+  "python3-shell": "3.14.11-r0",
+  "python3-threading": "3.14.11-r0",
+  "python3-treq": "26.7.0-r0",
+  "python3-treq-dev": "26.7.0-r0",
+  "python3-twisted-core": "25.5.0-r0",
+  "python3-twisted-dev": "25.5.0-r0",
+  "python3-twisted-web": "25.5.0-r0",
+  "python3-urllib3": "2.6.3-r0",
+  "python3-urllib3-dev": "2.6.3-r0",
+  "python3-wifi": "0.7.0+git520+8c9b0780+8c9b0785b0-r3",
+  "python3-wifi-dev": "0.7.0+git520+8c9b0780+8c9b0785b0-r3",
+  "python3-xml": "3.14.11-r0",
+  "python3-zopeinterface": "8.3-r0",
+  "python3-zopeinterface-dev": "8.3-r0",
+  "replex": "0.1.6.8-r0",
+  "replex-dev": "0.1.6.8-r0",
+  "update-rc.d": "0.8+git0+b8f9501050-r0",
+  "update-rc.d-dev": "0.8+git0+b8f9501050-r0",
+  "wireless-tools": "1:30.pre9-r0",
+  "wpa-supplicant": "2.11-r0",
+  "wpa-supplicant-dev": "2.11-r0"
+ }
+}

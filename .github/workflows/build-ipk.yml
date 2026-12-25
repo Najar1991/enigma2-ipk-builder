@@ -1,8 +1,9 @@
 name: Build OpenPLi Wrynose enigma2 ipk (DmxCSA + RAM timeshift + PRS)
 
-# Builds only enigma2 for OpenPLi Wrynose / multibox (Novaler 4K / Multibox Twin).
-# Base: oe-core/bitbake/meta-openembedded wrynose (Python 3.14.10 / glibc 2.43 ABI),
-# plus OpenPLi scarthgap meta-openpli and required BSP layers.
+# Builds enigma2 + dmxcsa packages for native OpenPLi Wrynose / multibox
+# (Novaler 4K / Multibox Twin) with Python 3.14.11 matching the official feed.
+# Base: native OpenPLi/openpli-oe-core wrynose (pinned commit + 8 pinned
+# submodules, BitBake 2.18.0, glibc 2.43, glib 2.88.4) + Python 3.14.11 overlay.
 # Output: enigma2_*.ipk + dmxcsa_*.ipk artifacts. Nothing is installed/flashed.
 # DmxCSA (kernel descrambler) replaces SoftCSA: install the dmxcsa ipk
 # alongside enigma2 and reboot so the module loads at boot.
@@ -19,11 +20,11 @@ on:
         required: true
         default: 'openpli'
       enigma2_srcrev:
-        description: 'enigma2 git rev to build'
+        description: 'enigma2 git rev to build (default matches OpenPLi Wrynose feed)'
         required: true
-        default: '99f9db9641f0fe2f5e571d63efe758722fd472f4'
+        default: '4bdbe5395a1fe56b7976f07d03be909643b8b3cb'
       libdreamdvd_srcrev:
-        description: 'libdreamdvd git rev (device/Wrynose compatible)'
+        description: 'libdreamdvd git rev (device/Wrynose feed compatible)'
         required: true
         default: '02a0e7cb0c37f98fbbaae087f7f5c010c5c7c9a3'
       skip_patch:
@@ -33,11 +34,17 @@ on:
         default: false
 
 env:
-  OECORE_REF: wrynose
-  BITBAKE_REF: '2.20'
-  META_OE_REF: wrynose
-  OPENPLI_CORE_REF: scarthgap
-  OPENPLI_CORE_SHA: 6532db69c52c019169a5488bfd5fcd67815655f7
+  OPENPLI_CORE_REF: wrynose
+  OPENPLI_CORE_SHA: e3c8bc171268a1517babfed219ecce089d55a267
+  BITBAKE_SHA: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
+  OECORE_SHA: 1dc4b90903b014a610c753ce0cc65b343a17796b
+  META_OE_SHA: e720cf76b3437f106682805e21e9dfcd0558d6ea
+  META_QT5_SHA: 25a900694852c40e0f7adea97837feaa1a4ccecf
+  META_CLANG_SHA: e7ff013afaa78f639a3edf1627ce5c186ad87c0a
+  META_KODI_SHA: f98bbd44d9a203f6c4522edd08b3ff04e321ea37
+  META_WEBKIT_SHA: 2c904ae40229a3948e4ad3dbc88199d22d9c2d70
+  META_JAVA_SHA: 29ec2f95267912af78131c36f474eb597e6180f8
+  PYTHON_RECIPE_SHA256: 97b01b6ece0f9b137745bca293293a62a246a92430614b39a4603f1c0c15a4e3
 
 concurrency:
   group: sstate-cache-multibox
@@ -55,30 +62,6 @@ jobs:
       - name: Free disk space
         uses: easimon/maximize-build-space@master
         with:
-          # This action builds an LVM volume group out of two sparse loop
-          # images (one on /, one on /mnt) and mounts the result at
-          # GITHUB_WORKSPACE. The root image consumes ROOT_FREE -
-          # root-reserve-mb, so whatever we reserve here is ALL the free
-          # space left on / for the rest of the job.
-          #
-          # actions/cache writes its tarball into RUNNER_TEMP
-          # (/home/runner/work/_temp), which is a SIBLING of the workspace
-          # mount and therefore still on /. That is why "Save sstate cache"
-          # keeps dying:
-          #   zstd: error 70 : Write error : cannot write block :
-          #     No space left on device
-          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
-          # while the 99 GB buildlv sat at 16 GB used.
-          #
-          # Measured: with root-reserve-mb: 4096 (run 47194727795) root had
-          # only 1.3 GB free at save time, because the "Install host
-          # packages" step (~3 GB into /usr) and the restored cache.tzst
-          # (1.17 GB) both land on / after this action runs. sstate-cache is
-          # now 2.6 GB, so 1.3 GB cannot hold the tarball.
-          #
-          # 8192 leaves ~8 GB minus ~3 GB of packages, i.e. ~5 GB, which
-          # holds a 2.6 GB tarball with headroom. buildlv goes from 99 GB to
-          # ~95 GB and only ever uses ~16 GB, so this costs nothing real.
           root-reserve-mb: 16384
           temp-reserve-mb: 512
           swap-size-mb: 4096
@@ -90,13 +73,13 @@ jobs:
 
       - name: Show disk after cleanup
         run: |
-          df -h /
+          df -h / "$GITHUB_WORKSPACE"
           echo "---"
           free -h
           echo "---"
           nproc
 
-      - name: Checkout builder repo (patch + bbappends)
+      - name: Checkout builder repo (patch + bbappends + overlays)
         uses: actions/checkout@v4
         with:
           path: builder
@@ -120,870 +103,239 @@ jobs:
           sudo ln -sf "$(command -v python3)" /usr/local/bin/python
           python --version
 
-      - name: Clone OpenPLi oe-core (scarthgap) for meta-openpli/BSP layers
+      - name: Clone native OpenPLi oe-core (wrynose) and pinned submodules
         run: |
-          set -e
-          git clone --branch "${OPENPLI_CORE_REF}" https://github.com/OpenPLi/openpli-oe-core.git openpli-oe-core
+          set -euo pipefail
+          git clone --branch "${OPENPLI_CORE_REF}" --single-branch \
+            https://github.com/OpenPLi/openpli-oe-core.git openpli-oe-core
           cd openpli-oe-core
           git checkout -B "${OPENPLI_CORE_REF}" "${OPENPLI_CORE_SHA}"
-          echo "openpli-oe-core HEAD: $(git rev-parse HEAD)"
-          git submodule sync --recursive
-          # Init only layers needed for multibox + enigma2 (avoid unrelated BSP parse failures).
-          git submodule update --init --depth 1 -- \
-            bitbake openembedded-core meta-openembedded meta-qt5 meta-clang meta-lts-mixins \
-            meta-openpli meta-local meta-maxytec
-
-      - name: Override base layers to wrynose ABI
-        run: |
-          set -e
-          cd openpli-oe-core
-          # OE-core wrynose (Python 3.14.10 / glibc 2.43) - matches target OpenPLi Wrynose image ABI.
-          fetch_checkout() {
-            local repo="$1" ref="$2" fallback="${3:-}"
-            local ok=0
-            for attempt in 1 2 3; do
-              # Fetch AND checkout inside the retry. Previously the loop
-              # fetched, broke on success, then did a SECOND unconditional
-              # fetch -- that redundant fetch hit "shallow file has changed
-              # since we read it" (run 46834010281, step 8).
-              if git -C "$repo" fetch --depth 1 origin "$ref" && \
-                 git -C "$repo" checkout -B "$ref" FETCH_HEAD; then
-                ok=1; break
-              fi
-              if [ -n "$fallback" ] && \
-                 git -C "$repo" fetch --depth 1 origin "$fallback" && \
-                 git -C "$repo" checkout -B "$fallback" FETCH_HEAD; then
-                ok=1; break
-              fi
-              echo "::warning::fetch/checkout $repo $ref failed (attempt $attempt), retrying..."
-              sleep 5
-              # Clear any stale shallow-file lock left by an interrupted fetch.
-              rm -f "$repo/.git/shallow.lock" 2>/dev/null || true
-            done
-            [ "$ok" -eq 1 ] || { echo "::error::could not checkout $repo $ref"; exit 1; }
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "openpli-oe-core HEAD: $HEAD_SHA"
+          test "$HEAD_SHA" = "${OPENPLI_CORE_SHA}" || {
+            echo "::error::openpli-oe-core HEAD mismatch: $HEAD_SHA != ${OPENPLI_CORE_SHA}"
+            exit 1
           }
 
-          fetch_checkout openembedded-core "${OECORE_REF}"
-          echo "openembedded-core: $(git -C openembedded-core rev-parse --short HEAD) $(git -C openembedded-core log -1 --format=%s)"
+          fetch_submodule() {
+            local dir="$1"
+            local sha="$2"
+            shift 2
+            echo "=== Fetching submodule $dir @ $sha ==="
+            rm -rf "$dir"
+            mkdir -p "$dir"
+            git -C "$dir" init -q
+            local fetched=0
+            for url in "$@"; do
+              echo "trying $url (shallow SHA fetch)..."
+              if git -C "$dir" fetch --depth 1 "$url" "$sha" 2>/dev/null; then
+                git -C "$dir" checkout -q --detach FETCH_HEAD
+                fetched=1
+                break
+              fi
+              echo "shallow SHA fetch failed on $url, trying full clone fallback..."
+              rm -rf "$dir"
+              if git clone --no-checkout "$url" "$dir" && git -C "$dir" checkout -q --detach "$sha"; then
+                fetched=1
+                break
+              fi
+              rm -rf "$dir"
+              mkdir -p "$dir"
+              git -C "$dir" init -q
+            done
+            if [ "$fetched" -ne 1 ]; then
+              echo "::error::failed to fetch submodule $dir @ $sha"
+              exit 1
+            fi
+            local got
+            got=$(git -C "$dir" rev-parse HEAD)
+            echo "$dir HEAD: $got"
+            test "$got" = "$sha" || {
+              echo "::error::$dir HEAD mismatch: $got != $sha"
+              exit 1
+            }
+          }
 
-          fetch_checkout meta-openembedded "${META_OE_REF}"
-          echo "meta-openembedded: $(git -C meta-openembedded rev-parse --short HEAD) $(git -C meta-openembedded log -1 --format=%s)"
+          fetch_submodule bitbake "${BITBAKE_SHA}" \
+            https://github.com/openembedded/bitbake.git \
+            https://git.openembedded.org/bitbake
+          fetch_submodule openembedded-core "${OECORE_SHA}" \
+            https://github.com/openembedded/openembedded-core.git \
+            https://git.openembedded.org/openembedded-core
+          fetch_submodule meta-openembedded "${META_OE_SHA}" \
+            https://github.com/openembedded/meta-openembedded.git \
+            https://git.openembedded.org/meta-openembedded
+          fetch_submodule meta-qt5 "${META_QT5_SHA}" \
+            https://github.com/meta-qt5/meta-qt5.git
+          fetch_submodule meta-clang "${META_CLANG_SHA}" \
+            https://github.com/kraj/meta-clang.git
+          fetch_submodule meta-kodi "${META_KODI_SHA}" \
+            https://github.com/koenkooi/meta-kodi.git
+          fetch_submodule meta-webkit "${META_WEBKIT_SHA}" \
+            https://github.com/Igalia/meta-webkit.git
+          fetch_submodule meta-java "${META_JAVA_SHA}" \
+            https://github.com/meta-java/meta-java.git
 
-          fetch_checkout bitbake "${BITBAKE_REF}" master
-          echo "bitbake: $(git -C bitbake rev-parse --short HEAD) $(git -C bitbake log -1 --format=%s)"
+          echo "--- bitbake version ---"
+          grep -m1 '__version__' bitbake/lib/bb/__init__.py || true
 
-          # meta-qt5 wrynose branch exists.
-          git -C meta-qt5 fetch --depth 1 --update-shallow origin wrynose || true
-          git -C meta-qt5 checkout -B wrynose FETCH_HEAD || echo "meta-qt5 wrynose checkout skipped"
-
-      - name: Patch OpenPLi meta layer compatibility for wrynose base
+      - name: Apply Python 3.14.11 overlay
         run: |
-          set -e
+          set -euo pipefail
+          PYDIR="openpli-oe-core/openembedded-core/meta/recipes-devtools/python"
+          cp -av builder/overlay/python3-3.14.11/python3/. "$PYDIR/python3/"
+          cp -av builder/overlay/python3-3.14.11/python3_3.14.11.bb "$PYDIR/python3_3.14.11.bb"
+          rm -f "$PYDIR/python3_3.14.10.bb"
+          test ! -e "$PYDIR/python3_3.14.10.bb" || {
+            echo "::error::python3_3.14.10.bb still exists"
+            exit 1
+          }
+          GOT_SHA=$(sha256sum "$PYDIR/python3_3.14.11.bb" | awk '{print $1}')
+          echo "python3_3.14.11.bb sha256: $GOT_SHA"
+          test "$GOT_SHA" = "${PYTHON_RECIPE_SHA256}" || {
+            echo "::error::python3_3.14.11.bb sha256 mismatch: $GOT_SHA != ${PYTHON_RECIPE_SHA256}"
+            exit 1
+          }
+          echo '--- Python 3.14.11 overlay verified ---'
+
+      - name: Patch compileall to strip ${D} (buildpaths QA)
+        run: |
+          set -euo pipefail
           cd openpli-oe-core
           python3 - <<'PY'
-          import pathlib, re
-          # meta-openpli must accept wrynose base
-          p = pathlib.Path('meta-openpli/conf/layer.conf')
-          s = p.read_text()
-          s = re.sub(r'LAYERSERIES_COMPAT_openpli-layer\s*=\s*"[^"]+"',
-                     'LAYERSERIES_COMPAT_openpli-layer = "wrynose scarthgap"', s)
-          p.write_text(s)
-          print(p, 'patched')
+          import pathlib, re, sys
 
-          # Be permissive for remaining layers.
-          for lp in pathlib.Path('.').glob('meta-*/conf/layer.conf'):
-              st = lp.read_text()
-              m = re.search(r'LAYERSERIES_COMPAT_[^\s=]+\s*=\s*"([^"]*)"', st)
-              if not m:
+          bbclass = pathlib.Path("meta-openpli/classes/python3-compileall.bbclass")
+          text = bbclass.read_text()
+          old = "python3 -m compileall -b ${D}"
+          new = "python3 -m compileall -b -s ${D} -p / ${D}"
+          if new not in text:
+              if old not in text:
+                  sys.exit(f"expected '{old}' in {bbclass}")
+              bbclass.write_text(text.replace(old, new, 1))
+              print(f"patched {bbclass}")
+
+          patched = []
+          roots = [pathlib.Path("meta-openpli"), pathlib.Path("meta-gigablue"), pathlib.Path("meta-vuplus")]
+          for root in roots:
+              if not root.is_dir():
                   continue
-              compat = m.group(1).split()
-              changed = False
-              for want in ['wrynose', 'scarthgap']:
-                  if want not in compat:
-                      compat.append(want); changed = True
-              if changed:
-                  st = re.sub(r'(LAYERSERIES_COMPAT_[^\s=]+\s*=\s*")([^"]*)(")',
-                              lambda mm: mm.group(1) + ' '.join(compat) + mm.group(3), st, count=1)
-                  lp.write_text(st)
-                  print(lp, 'compat ->', ' '.join(compat))
-
-          # Wrynose/modern OE renames/removed vars and parse-compat across OpenPLi/BSP layers.
-          for pat in ['meta-*/conf/**/*.conf', 'meta-*/conf/**/*.inc', 'meta-*/recipes-*/**/*.bb', 'meta-*/recipes-*/**/*.bbappend', 'meta-*/recipes-*/**/*.inc']:
-              for f in pathlib.Path('.').glob(pat):
-                  try:
-                      st = f.read_text(errors='ignore')
-                  except Exception:
+              for p in sorted(root.rglob("*")):
+                  if p == bbclass or not p.is_file() or p.suffix not in (".bb", ".bbappend", ".bbclass", ".inc"):
                       continue
-                  orig = st
-                  st = st.replace('DISTRO_FEATURES_BACKFILL_CONSIDERED', 'DISTRO_FEATURES_OPTED_OUT')
-                  st = st.replace('MACHINE_FEATURES_BACKFILL_CONSIDERED', 'MACHINE_FEATURES_OPTED_OUT')
-                  st = re.sub(r'^TCLIBCAPPEND\s*=\s*""\s*$', '# TCLIBCAPPEND removed in modern OE; TMPDIR used directly', st, flags=re.M)
-                  # Wrynose: bitbake 2.20 sanity checks reject any S containing
-                  # ${WORKDIR}. Two cases (insane.bbclass:1443-1449):
-                  #   S = "${WORKDIR}/git"  -> must be REMOVED (bitbake.conf now
-                  #                            sets S correctly by default)
-                  #   S = "${WORKDIR}/foo"  -> replace WORKDIR with UNPACKDIR
-                  # The old regex only matched exact `S = "${WORKDIR}"`, missing
-                  # the 237 `S = "${WORKDIR}/..."` recipes (glib-2.0-native died
-                  # at do_unpack in run 46783720834).
-                  st = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
-                              '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
-                  st = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
-                              '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
-                  # S = "...${WORKDIR}/git/<subdir>" must map to
-                  # ${UNPACKDIR}/${BP}/<subdir>, NOT ${UNPACKDIR}/git/<subdir>.
-                  # bitbake 2.20 unpacks a git SRC_URI to
-                  # ${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX} and
-                  # BB_GIT_DEFAULT_DESTSUFFIX = ${BP}, so there is no /git
-                  # directory at all (verified: zero "sources/git" paths in
-                  # the run 47021471979 build log). The generic rewrite below
-                  # would produce a non-existent S for the 14 OpenPLi recipes
-                  # that use this form (libtuxtxt, tuxbox-common, udpxy, ...).
-                  st = re.sub(r'^(\s*S\s*=\s*"[^"\n]*)\$\{WORKDIR\}/git/([^"\n]+)"',
-                              lambda m: m.group(1) + '${UNPACKDIR}/${BP}/' + m.group(2) + '"',
-                              st, flags=re.M)
-                  st = re.sub(r"^(\s*S\s*=\s*'[^'\n]*)\$\{WORKDIR\}/git/([^'\n]+)'",
-                              lambda m: m.group(1) + '${UNPACKDIR}/${BP}/' + m.group(2) + "'",
-                              st, flags=re.M)
-                  st = re.sub(r'^(\s*[SB]\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\})',
-                              lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
-                              st, flags=re.M)
-                  st = re.sub(r"^(\s*[SB]\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\})",
-                              lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
-                              st, flags=re.M)
-                  # A recipe that sets UNPACKDIR = "${S}" becomes circular after
-                  # the S rewrite above (nodejs-oe-cache-native did: S became
-                  # ${UNPACKDIR}/sources and UNPACKDIR = ${S} -> ExpansionError).
-                  # Pin UNPACKDIR to its real location in that case.
-                  if 'UNPACKDIR = "${S}"' in st and re.search(r'^S\s*=.*\$\{UNPACKDIR\}', st, re.M):
-                      st = st.replace('UNPACKDIR = "${S}"', 'UNPACKDIR = "${WORKDIR}/sources"')
-                  # bitbake 2.20 unpacks file:// SRC_URI entries into UNPACKDIR,
-                  # not WORKDIR. OpenPLi recipes reference them as
-                  # ${WORKDIR}/<name> inside do_install/do_patch etc., so the
-                  # files are missing at build time (meson-native died with
-                  # "cannot stat meson-setup.py" in run 46787464430).
-                  # Collect every file:// basename this recipe declares, then
-                  # rewrite only ${WORKDIR}/<name> references for those exact
-                  # names (avoids touching ${WORKDIR}/build, ${WORKDIR}/git,
-                  # work-shared dirs, etc.). This also handles names with no
-                  # extension, e.g. meson-wrapper.
-                  local_names = set(re.findall(r'file://([A-Za-z0-9_.+-]+)', st))
-                  for nm in sorted(local_names, key=len, reverse=True):
-                      st = st.replace('${WORKDIR}/' + nm, '${UNPACKDIR}/' + nm)
-                  if st != orig:
-                      f.write_text(st)
-                      print(f, 'patched for wrynose compat')
+                  lines = p.read_text().splitlines(keepends=True)
+                  changed = False
+                  out = []
+                  for line in lines:
+                      stripped = line.lstrip()
+                      if (
+                          not stripped.startswith("#")
+                          and "-m compileall" in line
+                          and "${D}" in line
+                          and "-s ${D}" not in line
+                      ):
+                          if re.search(r"\s-d\s+\S+", line):
+                              new_line = re.sub(r"\s-d\s+\S+", " -s ${D} -p /", line, count=1)
+                          else:
+                              new_line = line.replace("-m compileall", "-m compileall -s ${D} -p /", 1)
+                          if new_line != line:
+                              line = new_line
+                              changed = True
+                      out.append(line)
+                  if changed:
+                      p.write_text("".join(out))
+                      patched.append(str(p))
 
-          # Same S rules for bbclasses. The recipe glob above only covers
-          # meta-*/recipes-*/**, so a class that sets S = "${WORKDIR}/git"
-          # stayed broken. meta-openpli/classes/git-project.bbclass line 1 is
-          # exactly that, and wrynose insane.bbclass:1446 hard-fails do_unpack
-          # on it - libdreamdvd (inherits git-project) died in run 47021471979.
-          # Only S is touched here: B = "${WORKDIR}/build" in classes such as
-          # cargo.bbclass is legitimate and is NOT a fatal condition.
-          for f in pathlib.Path('.').glob('meta-*/**/classes*/*.bbclass'):
-              if 'openembedded-core' in str(f):
-                  continue
-              try:
-                  st = f.read_text(errors='ignore')
-              except Exception:
-                  continue
-              orig = st
-              st = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
-                          '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
-              st = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
-                          '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
-              st = re.sub(r'^(\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\})',
-                          lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
-                          st, flags=re.M)
-              st = re.sub(r"^(\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\})",
-                          lambda m: m.group(1).replace('${WORKDIR}', '${UNPACKDIR}'),
-                          st, flags=re.M)
-              if st != orig:
-                  f.write_text(st)
-                  print(f, 'patched (class S) for wrynose compat')
+          print(f"patched {len(patched)} recipe files:")
+          for item in patched:
+              print(" ", item)
 
-          # The recipe globs above only cover meta-*/recipes-*/**, which misses
-          # nested layers like meta-clang/dynamic-layers/meta-python/recipes-*.
-          # Two recipes there still carry the exact string wrynose fatals on
-          # (bcc_0.29.1.bb, bpftrace_0.20.1.bb). Strip ONLY that one fatal
-          # assignment; do NOT broaden the B rewrite to these layers, since
-          # B = "${WORKDIR}/build" is legitimate and building fine today.
-          for f in list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.bb')) + \
-                   list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.bbappend')) + \
-                   list(pathlib.Path('.').glob('meta-*/**/recipes-*/*/*.inc')):
-              try:
-                  st = f.read_text(errors='ignore')
-              except Exception:
-                  continue
-              new = re.sub(r'^\s*S\s*=\s*"(?:[^"\n]*)\$\{WORKDIR\}/git"\s*$',
-                           '# S git removed: bitbake.conf sets S correctly', st, flags=re.M)
-              new = re.sub(r"^\s*S\s*=\s*'(?:[^'\n]*)\$\{WORKDIR\}/git'\s*$",
-                           '# S git removed: bitbake.conf sets S correctly', new, flags=re.M)
-              if new != st:
-                  f.write_text(new)
-                  print(f, 'patched (nested S git) for wrynose compat')
-          # Wrynose packagegroup sanity: init manager must be present in DISTRO_FEATURES.
-          for dp in pathlib.Path('meta-openpli/conf/distro').glob('*.conf'):
-              ds = dp.read_text(errors='ignore')
-              orig = ds
-              has_sysvinit_mgr = 'VIRTUAL-RUNTIME_init_manager = "sysvinit"' in ds or 'VIRTUAL-RUNTIME_init_manager="sysvinit"' in ds
-              has_systemd_mgr = 'VIRTUAL-RUNTIME_init_manager = "systemd"' in ds or 'VIRTUAL-RUNTIME_init_manager="systemd"' in ds
-              initm = 'sysvinit' if has_sysvinit_mgr else ('systemd' if has_systemd_mgr else None)
-              if initm:
-                  # add to any DISTRO_FEATURES assignment in this file or common conf
-                  for target in [dp, pathlib.Path('meta-openpli/conf/distro/openpli-common.conf')]:
-                      if not target.exists():
-                          continue
-                      ts = target.read_text(errors='ignore')
-                      torig = ts
-                      ts = re.sub(r'(DISTRO_FEATURES\s*\??=\s*")((?!.*\b' + re.escape(initm) + r'\b)[^"]*)(")', r'\1' + initm + r' \2\3', ts)
-                      if ts != torig:
-                          target.write_text(ts)
-                          print(target, f'added {initm} to DISTRO_FEATURES')
-          # hard fallback
-          for target in [pathlib.Path('meta-openpli/conf/distro/openpli-common.conf'), pathlib.Path('meta-openpli/conf/distro/openpli.conf')]:
-              if not target.exists():
-                  continue
-              ts = target.read_text(errors='ignore')
-              if 'DISTRO_FEATURES' in ts and 'sysvinit' not in ts.split('DISTRO_FEATURES')[1].split('\n')[0] and 'VIRTUAL-RUNTIME_init_manager' in pathlib.Path('meta-openpli/conf/distro/openpli.conf').read_text(errors='ignore'):
-                  ts = re.sub(r'(DISTRO_FEATURES\s*\??=\s*")([^"]*)(")', r'\1sysvinit \2\3', ts, count=1)
-                  target.write_text(ts)
-                  print(target, 'fallback added sysvinit to DISTRO_FEATURES')
-          PY
-
-          # RUNNER_TEMP for the cache steps points here (see Restore/Save
-          # sstate cache). It lives on the 99 GB buildlv via the workspace
-          # mount, because / only has a few GB and the sstate tarball is 2.6 GB.
-          mkdir -p "$GITHUB_WORKSPACE/.cache-tmp"
-
-          # --- wrynose QA drift: buildpaths is now an ERROR, not a warning ---
-          # meta-openpli/conf/layer.conf says
-          #   WARN_QA:remove = "buildpaths"
-          # because on scarthgap buildpaths was a WARNING. In wrynose
-          # insane.bbclass moved it into ERROR_QA, so removing it from
-          # WARN_QA is a no-op and any .pyc carrying a TMPDIR path becomes
-          # fatal (tuxtxt-enigma2 do_package_qa in run 47115349986).
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('meta-openpli/conf/layer.conf')
-          s = p.read_text()
-          if 'ERROR_QA:remove' in s and 'buildpaths' in s.split('ERROR_QA:remove', 1)[1].split('\n\n')[0]:
-              print('layer.conf: buildpaths already demoted')
-          else:
-              needle = 'WARN_QA:remove = "buildpaths"'
-              if needle in s:
-                  # Use plain `=` rather than `+=`: for `:remove` bitbake
-                  # appends [value, override] pairs to a list either way
-                  # (data_smart.py setVar), so this ADDS to the existing
-                  # multi-line ERROR_QA:remove above instead of replacing
-                  # it, and avoids bitbake's
-                  # "ERROR_QA:remove += is not a recommended operator
-                  # combination" warning seen in run 47152864978.
-                  s = s.replace(needle, 'ERROR_QA:remove = "buildpaths"\n' + needle)
-              else:
-                  s = s.rstrip('\n') + '\nERROR_QA:remove = "buildpaths"\n'
-              p.write_text(s)
-              print('layer.conf: buildpaths demoted from ERROR_QA (wrynose moved it)')
-          final = p.read_text()
-          assert 'ERROR_QA:remove' in final and 'buildpaths' in final, 'buildpaths demotion missing'
-          print('layer.conf verified')
-          PY
-
-          # --- compileall must not embed TMPDIR in the .pyc ---
-          # `python3 -m compileall -b ${D}` bakes the absolute build path into
-          # every code object's co_filename, so the shipped .pyc contains
-          # "/home/runner/.../tmp/work/..." and do_package_qa fails the
-          # buildpaths check. Verified locally: absolute ${D} -> TMPDIR
-          # present in the .pyc; `-s ${D} -p /` -> correct "/usr/lib/..."
-          # name and no build path at all.
-          # Rewriting the class (not just tuxtxt) covers all 54 recipes that
-          # inherit python3-compileall; the direct per-recipe invocations are
-          # handled by the same rewrite.
-          python3 - <<'PY'
-          import pathlib, re
-          COMPILEALL = re.compile(r'-m\s*compileall\b')
-
-          def rewrite(line):
-              if '${D}' not in line or not COMPILEALL.search(line):
-                  return line, False
-              if '-s ${D}' in line:
-                  return line, False
-              # An existing -d is always wrong here: alone it leaves TMPDIR in
-              # place, and combined with -s/-p python rejects the invocation.
-              m = re.search(r'\s-d\s+\S+', line)
-              if m:
-                  return line[:m.start()] + ' -s ${D} -p /' + line[m.end():], True
-              m = COMPILEALL.search(line)
-              return line[:m.end()] + ' -s ${D} -p /' + line[m.end():], True
-
-          changed = []
-          for pat in ('meta-*/**/*.bb', 'meta-*/**/*.bbappend', 'meta-*/**/*.inc',
-                      'meta-*/**/classes*/*.bbclass'):
-              for f in pathlib.Path('.').glob(pat):
-                  if 'openembedded-core' in str(f) or '/build/' in str(f):
-                      continue
-                  try:
-                      st = f.read_text(errors='ignore')
-                  except Exception:
-                      continue
-                  if 'compileall' not in st:
-                      continue
-                  out, dirty = [], False
-                  for line in st.splitlines(True):
-                      if line.lstrip().startswith('#'):
-                          out.append(line); continue
-                      nl, ch = rewrite(line)
-                      out.append(nl); dirty = dirty or ch
-                  if dirty:
-                      f.write_text(''.join(out))
-                      changed.append(str(f))
-          for c in changed:
-              print('compileall strip-dir fixed:', c)
-          print('compileall files changed:', len(changed))
-          if not changed:
-              print('::warning::no compileall invocation rewritten (anchors changed?)')
-
-          # Hard check: the class must carry the strip dir, and no invocation
-          # may pass ${D} to compileall without it.
-          cls = pathlib.Path('meta-openpli/classes/python3-compileall.bbclass').read_text()
-          if 'compileall -s ${D}' not in cls:
-              raise SystemExit('ERROR: python3-compileall.bbclass still compiles ${D} without -s')
+          assert new in bbclass.read_text(), "python3-compileall.bbclass patch missing"
           bad = []
-          for pat in ('meta-*/**/*.bb', 'meta-*/**/*.bbappend', 'meta-*/**/*.inc'):
-              for f in pathlib.Path('.').glob(pat):
-                  if '/build/' in str(f):
+          for root in roots:
+              if not root.is_dir():
+                  continue
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or p.suffix not in (".bb", ".bbappend", ".bbclass", ".inc"):
                       continue
-                  for i, line in enumerate(f.read_text(errors='ignore').splitlines(), 1):
-                      if line.lstrip().startswith('#'):
-                          continue
-                      if COMPILEALL.search(line) and '${D}' in line and '-s ${D}' not in line:
-                          bad.append('%s:%d: %s' % (f, i, line.strip()))
+                  for lineno, line in enumerate(p.read_text().splitlines(), 1):
+                      stripped = line.lstrip()
+                      if (
+                          not stripped.startswith("#")
+                          and "compileall" in line
+                          and "${D}" in line
+                          and "-s ${D}" not in line
+                      ):
+                          bad.append(f"{p}:{lineno}: {line.strip()}")
           if bad:
-              print('\n'.join(bad))
-              raise SystemExit('ERROR: compileall without -s ${D} would embed TMPDIR (fatal buildpaths)')
-          print('compileall strip-dir verified')
+              print("UNPATCHED compileall lines:", file=sys.stderr)
+              for b in bad:
+                  print(" ", b, file=sys.stderr)
+              sys.exit(1)
+          print("--- compileall assertions OK ---")
           PY
 
-      - name: Fix rust-source UNPACKDIR collision for bitbake 2.20 (wrynose)
+      - name: Inject builder meta-local overlay (preserving native my-image.bb)
         run: |
-          set -e
-          cd openpli-oe-core
-          RI=meta-lts-mixins/recipes-devtools/rust/rust-source.inc
-          RB=meta-lts-mixins/recipes-devtools/rust/rust-source_1.98.1.bb
-          test -f "$RI" || { echo "::error::$RI not found"; exit 1; }
-          echo '--- BEFORE ---'
-          grep -n 'UNPACKDIR\|^WORKDIR' "$RI" "$RB" || true
-
-          # bitbake 2.20 insane.bbclass fatals if UNPACKDIR == WORKDIR.
-          # rust-source.inc sets UNPACKDIR to the work-shared path and
-          # rust-source_1.98.1.bb sets WORKDIR to that identical path, so the
-          # recipe is unparseable, gets auto-masked, and enigma2 then reports
-          # "Nothing PROVIDES 'rust-source-1.98.1'".
-          # Fix: move ONLY the unpack location one level deeper. RUSTSRC and
-          # S are derived from UNPACKDIR so they stay consistent, and the
-          # source tree remains under the same work-shared directory.
-          python3 - "$RI" <<'PY'
-          import pathlib, sys
-          p = pathlib.Path(sys.argv[1])
-          s = p.read_text()
-          old = 'UNPACKDIR = "${TMPDIR}/work-shared/rust-source-${PV}-${PR}"'
-          new = 'UNPACKDIR = "${TMPDIR}/work-shared/rust-source-${PV}-${PR}/sources"'
-          if new in s:
-              print('rust-source UNPACKDIR: already patched')
-          elif old in s:
-              p.write_text(s.replace(old, new, 1))
-              print('rust-source UNPACKDIR: applied')
-          else:
-              sys.exit('ERROR: rust-source UNPACKDIR anchor not found - upstream changed')
-          # Hard verification.
-          final = p.read_text()
-          if old in final:
-              sys.exit('ERROR: old UNPACKDIR still present')
-          if '/sources"' not in final:
-              sys.exit('ERROR: UNPACKDIR patch marker missing')
-          print('rust-source UNPACKDIR verified')
-          PY
-
-          echo '--- AFTER ---'
-          grep -n 'UNPACKDIR\|^WORKDIR' "$RI" "$RB" || true
-          python3 - <<'PY'
-          import pathlib
-          ri = pathlib.Path('meta-lts-mixins/recipes-devtools/rust/rust-source.inc').read_text()
-          rb = pathlib.Path('meta-lts-mixins/recipes-devtools/rust/rust-source_1.98.1.bb').read_text()
-          up = [l for l in ri.splitlines() if l.startswith('UNPACKDIR =')][0].split('=',1)[1].strip().strip('"')
-          wd = [l for l in rb.splitlines() if l.startswith('WORKDIR =')][0].split('=',1)[1].strip().strip('"')
-          print('UNPACKDIR =', up)
-          print('WORKDIR   =', wd)
-          if up == wd:
-              raise SystemExit('ERROR: UNPACKDIR still equals WORKDIR')
-          print('rust-source path collision resolved')
-          PY
-
-      - name: Fix meta-lts-mixins cargo CARGO_HOME for wrynose UNPACKDIR
-        run: |
-          set -e
-          cd openpli-oe-core
-          CC=meta-lts-mixins/classes-recipe/cargo_common.bbclass
-          test -f "$CC" || { echo "::error::$CC not found"; exit 1; }
-
-          # meta-lts-mixins (the scarthgap-rust-mixin layer, BBFILE_PRIORITY 6)
-          # shadows oe-core's cargo_common.bbclass (priority 5) with the
-          # SCARTHGAP copy, because the layer does:
-          #     BBPATH =. "${LAYERDIR}:"
-          # The scarthgap copy predates the wrynose ${UNPACKDIR} split and says
-          #     export CARGO_HOME = "${WORKDIR}/cargo_home"
-          # while wrynose's base.bbclass unpacks every SRC_URI entry into
-          # UNPACKDIR = ${WORKDIR}/sources, and bitbake's crate fetcher puts the
-          # vendored crates in <unpackdir>/cargo_home/bitbake.
-          #
-          # Result: cargo_common_do_configure creates an EMPTY
-          # ${WORKDIR}/cargo_home/bitbake, cargo is pointed at it via
-          #     [source.crates-io]
-          #     replace-with = "bitbake"
-          # and every crate lookup fails. That is exactly what happened in run
-          # 47239971009 for the only two cargo recipes in the graph:
-          #   python3-bcrypt-5.0.0          do_compile: no matching package
-          #       named `base64` found ... (which is replacing registry
-          #       `crates-io`)
-          #   python3-maturin-native-1.12.4 do_compile: no matching package
-          #       named `anyhow` found
-          # Both crates ARE declared in the -crates.inc SRC_URI and their
-          # tarballs were fetched; they were extracted somewhere cargo never
-          # looks.
-          #
-          # Upstream already fixed this: meta-lts-mixins branch wrynose/rust
-          # (commit c1bbed2) has BOTH
-          #     export CARGO_HOME = "${UNPACKDIR}/cargo_home"
-          #     workdir = d.getVar('UNPACKDIR')   # in cargo_common_do_patch_paths
-          # We do NOT switch to that branch: it also bumps Rust 1.98.1 ->
-          # 1.100.0, which would invalidate rust-native/cargo-native/
-          # rust-llvm-native in sstate and cost ~2 h of rebuild. Port just the
-          # two lines instead.
-          #
-          # These are the only two places the class hardcodes ${WORKDIR} for
-          # something the fetcher unpacks; every other ${WORKDIR} use is a
-          # build/registry cache, correct as-is. The rust-*/cargo-*/libstd-rs
-          # recipes override CARGO_HOME explicitly to ${WORKDIR}/cargo_home and
-          # set CARGO_DISABLE_BITBAKE_VENDORING = "1", so they are unaffected.
-          python3 - "$CC" <<'PY'
-          import pathlib, sys
-          p = pathlib.Path(sys.argv[1])
-          s = p.read_text()
-
-          old_home = 'export CARGO_HOME = "${WORKDIR}/cargo_home"'
-          new_home = 'export CARGO_HOME = "${UNPACKDIR}/cargo_home"'
-          old_wd = "    workdir = d.getVar('WORKDIR')"
-          new_wd = "    workdir = d.getVar('UNPACKDIR')"
-
-          if new_home in s:
-              print('CARGO_HOME: already patched')
-          elif old_home in s:
-              s = s.replace(old_home, new_home, 1)
-              print('CARGO_HOME: patched to ${UNPACKDIR}')
-          else:
-              sys.exit('ERROR: CARGO_HOME anchor not found - upstream changed')
-
-          if new_wd in s:
-              print('do_patch_paths workdir: already patched')
-          elif old_wd in s:
-              s = s.replace(old_wd, new_wd, 1)
-              print('do_patch_paths workdir: patched to ${UNPACKDIR}')
-          else:
-              sys.exit('ERROR: cargo_common_do_patch_paths workdir anchor not found')
-
-          p.write_text(s)
-
-          final = p.read_text()
-          if old_home in final:
-              sys.exit('ERROR: old CARGO_HOME still present')
-          if old_wd in final:
-              sys.exit('ERROR: old workdir still present')
-          if new_home not in final or new_wd not in final:
-              sys.exit('ERROR: new anchors missing after write')
-          print('cargo_common UNPACKDIR compat verified')
-          PY
-
-          echo '--- CARGO_HOME / workdir after patch ---'
-          grep -n 'CARGO_HOME\|workdir = d.getVar' "$CC"
-
-      - name: Fix gittag.bbclass for bitbake 2.20 (wrynose)
-        run: |
-          set -e
-          cd openpli-oe-core
-          GT=meta-openpli/classes/gittag.bbclass
-          test -f "$GT" || { echo "::error::$GT not found"; exit 1; }
-          echo '--- gittag.bbclass BEFORE ---'
-          grep -n "revisions" "$GT" || true
-
-          python3 - "$GT" <<'PY'
-          import pathlib
-          import sys
-
-          p = pathlib.Path(sys.argv[1])
-          s = p.read_text()
-
-          # Root cause of the 38-recipe ExpansionError cascade:
-          #   AttributeError: 'FetchData' object has no attribute 'revisions'
-          # bitbake 2.20 (wrynose) exposes FetchData.revision (str);
-          # OpenPLi's gittag class was written against FetchData.revisions (dict).
-          # Support both, without changing the computed version.
-
-          # Patch 1: SRCREV_FORMAT name collection.
-          old_fmt = "                names.extend(url.revisions.keys())"
-          new_fmt = (
-              "                if getattr(url, 'revisions', None):\n"
-              "                    names.extend(url.revisions.keys())\n"
-              "                else:\n"
-              "                    names.append(getattr(url, 'name', 'default'))"
-          )
-          if "names.append(getattr(url, 'name', 'default'))" in s:
-              print('patch1 (SRCREV_FORMAT names): already applied')
-          elif old_fmt in s:
-              s = s.replace(old_fmt, new_fmt)
-              print('patch1 (SRCREV_FORMAT names): applied')
-          else:
-              sys.exit('ERROR: patch1 anchor not found - upstream gittag changed')
-
-          # Patch 2: the revision iteration loop (this is the fatal one).
-          old_loop = (
-              "            for name, rev in url.revisions.items():\n"
-              "                if not os.path.exists(url.localpath):\n"
-              "                    return None\n"
-          )
-          new_loop = (
-              "            # bitbake >= 2.20 (wrynose) exposes .revision (str);\n"
-              "            # older bitbake exposes .revisions (dict). Support both.\n"
-              "            revs = getattr(url, 'revisions', None)\n"
-              "            if not revs:\n"
-              "                revs = {url.name: getattr(url, 'revision', None)}\n"
-              "            for name, rev in revs.items():\n"
-              "                if not os.path.exists(url.localpath):\n"
-              "                    # Not fetched yet at parse time; neutral value,\n"
-              "                    # recomputed during the build.\n"
-              "                    continue\n"
-          )
-          if "revs = getattr(url, 'revisions', None)" in s:
-              print('patch2 (revision loop): already applied')
-          elif old_loop in s:
-              s = s.replace(old_loop, new_loop)
-              print('patch2 (revision loop): applied')
-          else:
-              sys.exit('ERROR: patch2 anchor not found - upstream gittag changed')
-
-          p.write_text(s)
-
-          # Hard verification: the class must no longer reference the dict-only
-          # attribute while also no longer returning None at parse time.
-          final = p.read_text()
-          if "url.revisions.items()" in final:
-              sys.exit('ERROR: dict-only .revisions.items() still present')
-          if 'revs = getattr(url, ' not in final:
-              sys.exit('ERROR: compat shim missing after patch')
-          print('gittag.bbclass verified patched')
-          PY
-
-          echo '--- gittag.bbclass AFTER ---'
-          grep -n "revisions\|revs = getattr" "$GT"
-
-          # Prove the class is valid Python before bitbake ever loads it.
-          python3 - <<'PY'
-          import ast
-          import pathlib
-          src = pathlib.Path('meta-openpli/classes/gittag.bbclass').read_text()
-          start = src.find('def gitpkgv_drop_tag_prefix')
-          if start < 0:
-              raise SystemExit('ERROR: gitpkgv_drop_tag_prefix not found')
-          ast.parse(src[start:])
-          print('gittag.bbclass syntax OK')
-          PY
-
-      - name: Inject local patch + bbappends
-        run: |
-          set -e
-          rm -rf openpli-oe-core/meta-local/recipes-local/enigma2
-          mkdir -p openpli-oe-core/meta-local/conf
-          mkdir -p openpli-oe-core/meta-local/recipes-openpli/enigma2/files
-          mkdir -p openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd
-          cp builder/meta-local/conf/layer.conf openpli-oe-core/meta-local/conf/layer.conf
-          cp builder/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
-          cp builder/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend
-          cp builder/meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch
-          cp builder/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/ram-timeshift-prs.patch
-          cp builder/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch
-          cp builder/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch
-          cp builder/meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch \
-             openpli-oe-core/meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch
-          # EGL/GLES headers + pkg-config staging for the multibox Mali driver.
-          if [ -d builder/meta-local/recipes-bsp ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-bsp
-            cp -a builder/meta-local/recipes-bsp/. \
-                  openpli-oe-core/meta-local/recipes-bsp/
-          fi
-          # Kernel module recipes (dmxcsa prebuilt .ko + init script).
-          if [ -d builder/meta-local/recipes-kernel ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-kernel
-            cp -a builder/meta-local/recipes-kernel/. \
-                  openpli-oe-core/meta-local/recipes-kernel/
-          fi
-          # Copy every recipes-multimedia append (libdreamdvd pin, dvdauthor pin, ...)
-          # generically so newly added pins cannot be silently omitted.
-          if [ -d builder/meta-local/recipes-multimedia ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-multimedia
-            cp -a builder/meta-local/recipes-multimedia/. \
-                  openpli-oe-core/meta-local/recipes-multimedia/
-          fi
-          # Keep optional local zlib/base-files/helpers/recipe providers if present
-          if [ -d builder/meta-local/recipes-core ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-core
-            cp -a builder/meta-local/recipes-core/. openpli-oe-core/meta-local/recipes-core/
-          fi
-          if [ -d builder/meta-local/recipes-support ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-support
-            cp -a builder/meta-local/recipes-support/. openpli-oe-core/meta-local/recipes-support/
-          fi
-          # Toolchain/python recipe fixes (e.g. scikit-build-core classifier patch)
-          if [ -d builder/meta-local/recipes-devtools ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-devtools
-            cp -a builder/meta-local/recipes-devtools/. openpli-oe-core/meta-local/recipes-devtools/
-          fi
-          # Generic recipe fixes that are not BSP/enigma2 specific
-          # (e.g. ofgwrite needs -std=gnu17 because gcc 15 defaults to C23).
-          if [ -d builder/meta-local/recipes-extended ]; then
-            mkdir -p openpli-oe-core/meta-local/recipes-extended
-            cp -a builder/meta-local/recipes-extended/. openpli-oe-core/meta-local/recipes-extended/
-          fi
-          if [ -f builder/meta-local/fix-base-files.py ]; then
-            cp builder/meta-local/fix-base-files.py openpli-oe-core/meta-local/fix-base-files.py
-          fi
-          find openpli-oe-core/meta-local -maxdepth 6 -type f | sort
-
-          # Verify the critical pins actually landed in the build tree.
-          for f in \
-            meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend \
-            meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
-            meta-local/recipes-support/libudfread/libudfread_git.bb \
-            meta-local/recipes-core/glib-2.0/glib-2.0_%.bbappend \
-            meta-local/recipes-core/glibc/glibc_2.%.bbappend \
-            meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend \
-            meta-local/recipes-openpli/enigma2/enigma2.bbappend \
-            meta-local/recipes-extended/ofgwrite/ofgwrite.bbappend \
-            meta-local/recipes-openpli/enigma2/hotplug-e2-helper.bbappend \
-            meta-local/recipes-multimedia/mjpegtools/mjpegtools_2.2.1.bbappend \
-            meta-local/recipes-openpli/enigma2/files/0001-hotplug-e2-helper-missing-includes.patch \
-            meta-local/recipes-openpli/enigma2/files/mixaudio-timeshift-sync.patch \
-            meta-local/recipes-openpli/enigma2/files/dmxcsa-kernel-descrambler.patch \
-            meta-local/recipes-kernel/dmxcsa/dmxcsa_2.0.bb \
-            meta-local/recipes-openpli/enigma2/files/egl-novaler4k.patch \
-            meta-local/recipes-bsp/mali/maxytec-mali-multibox.bbappend \
-            meta-local/recipes-devtools/python/python3-maturin_1.12.%.bbappend \
-            meta-local/recipes-devtools/python/python3-uv-build_0.10.%.bbappend
+          set -euo pipefail
+          test -f openpli-oe-core/meta-local/recipes-local/images/my-image.bb || {
+            echo "::error::native my-image.bb missing before injection"
+            exit 1
+          }
+          cp -a builder/meta-local/. openpli-oe-core/meta-local/
+          for must in \
+            openpli-oe-core/meta-local/recipes-local/images/my-image.bb \
+            openpli-oe-core/meta-local/conf/layer.conf \
+            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
+            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2-plugin-systemplugins-servicehisilicon.bbappend \
+            openpli-oe-core/meta-local/recipes-bsp/mali/maxytec-mali-multibox.bbappend \
+            openpli-oe-core/meta-local/recipes-kernel/dmxcsa/dmxcsa_2.0.bb
           do
-            test -f "openpli-oe-core/$f" || { echo "::error::missing injected file: $f"; exit 1; }
+            test -f "$must" || { echo "::error::missing required meta-local file: $must"; exit 1; }
           done
-          echo '--- dvdauthor pin in build tree ---'
-          cat openpli-oe-core/meta-local/recipes-multimedia/dvdauthor/dvdauthor.bbappend
+          echo '--- meta-local injected cleanly ---'
 
-          # The enigma2 append must still carry the __pycache__ flattening;
-          # automake 1.18.1 emits PEP3147 paths that enigma2 cannot import.
-          grep -q 'do_install:append:class-target' \
-            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
-            || { echo '::error::enigma2.bbappend lost the __pycache__ flatten step'; exit 1; }
-          grep -q 'name __pycache__' \
-            openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend \
-            || { echo '::error::enigma2.bbappend flatten step no longer finds __pycache__'; exit 1; }
-          echo '--- enigma2 __pycache__ flatten present ---'
-
-          # wrynose insane.bbclass fatals do_unpack when a recipe/class sets
-          # S = "${WORKDIR}/git". The compat step rewrites those, so none must
-          # survive anywhere in the meta layers (libdreamdvd died on this).
-          hits=$(grep -rn --include='*.bb' --include='*.bbclass' --include='*.inc' \
-                   --include='*.bbappend' \
-                   '^[[:space:]]*S[[:space:]]*=[[:space:]]*"${WORKDIR}/git"' \
-                   openpli-oe-core/meta-* 2>/dev/null | grep -v openembedded-core || true)
-          if [ -n "$hits" ]; then
-            echo "$hits"
-            echo '::error::S = "${WORKDIR}/git" still present (wrynose do_unpack fatal)'
-            exit 1
-          fi
-          # ${UNPACKDIR}/git never exists: a git SRC_URI unpacks to
-          # ${UNPACKDIR}/${BP}. Any S pointing there is a dead path.
-          hits2=$(grep -rn --include='*.bb' --include='*.bbclass' --include='*.inc' \
-                    --include='*.bbappend' \
-                    '^[[:space:]]*S[[:space:]]*=[[:space:]]*"[^"]*${UNPACKDIR}/git' \
-                    openpli-oe-core/meta-* 2>/dev/null | grep -v openembedded-core || true)
-          if [ -n "$hits2" ]; then
-            echo "$hits2"
-            echo '::error::S points at ${UNPACKDIR}/git, which does not exist (git unpacks to ${UNPACKDIR}/${BP})'
-            exit 1
-          fi
-          echo '--- class/recipe S compat: clean ---'
-
-          # libudfread is pinned to b3e6936 (== the feed's 1.1.2-git108), which
-          # is autotools-only: meson.build only appears in 84333f8 (2025-03-29),
-          # not an ancestor of the pin. A `meson` inherit there kills
-          # do_configure with "Neither source directory ... meson.build".
-          LUR=openpli-oe-core/meta-local/recipes-support/libudfread/libudfread_git.bb
-          test -f "$LUR" || { echo "::error::missing $LUR"; exit 1; }
-          if grep -qE '^[[:space:]]*inherit[^#]*\bmeson\b' "$LUR"; then
-            echo '::error::libudfread recipe still inherits meson; b3e6936 has no meson.build'
-            exit 1
-          fi
-          grep -qE '^[[:space:]]*inherit[^#]*\bautotools\b' "$LUR" \
-            || { echo '::error::libudfread recipe does not inherit autotools'; exit 1; }
-          echo '--- libudfread build system: autotools ---'
-
-          # Guard the two wrynose QA fixes applied by the compat step, so a
-          # later upstream sync cannot silently reintroduce them.
-          # NOTE: this step runs from the repo root, so paths are prefixed
-          # with openpli-oe-core/ (the Verify step runs inside $BD instead).
-          # 1) buildpaths is an ERROR in wrynose; meta-openpli only removed it
-          #    from WARN_QA (scarthgap behaviour). tuxtxt-enigma2 died on this.
-          grep -qE '^ERROR_QA:remove.*buildpaths' openpli-oe-core/meta-openpli/conf/layer.conf \
-            || { echo '::error::meta-openpli layer.conf no longer demotes buildpaths from ERROR_QA'; exit 1; }
-          # 2) compileall must strip ${D}, otherwise the build path is baked
-          #    into every .pyc and trips that very check.
-          cmpcls=openpli-oe-core/meta-openpli/classes/python3-compileall.bbclass
-          grep -q 'compileall -s ${D}' "$cmpcls" \
-            || { echo '::error::python3-compileall.bbclass compiles ${D} without -s (TMPDIR in .pyc)'; exit 1; }
-          left=$(grep -rn --include='*.bb' --include='*.bbappend' --include='*.inc' \
-                   'compileall' openpli-oe-core/meta-* 2>/dev/null \
-                 | grep '\${D}' | grep -v -- '-s \${D}' | grep -v openembedded-core || true)
-          if [ -n "$left" ]; then
-            echo "$left"
-            echo '::error::compileall ${D} without -s ${D} survives (fatal buildpaths QA)'
-            exit 1
-          fi
-          echo '--- wrynose QA compat: buildpaths demoted, compileall strips ${D} ---'
       - name: Apply requested SRCREVs / control-run toggle
         run: |
-          set -e
+          set -euo pipefail
           BB=openpli-oe-core/meta-local/recipes-openpli/enigma2/enigma2.bbappend
           DD=openpli-oe-core/meta-local/recipes-multimedia/libdreamdvd/libdreamdvd_1.0.bbappend
-          # Override-qualified assignments are required here: reporefs.conf sets
-          # SRCREV:pn-* ??= "${AUTOREV}", and an override match beats a plain
-          # SRCREV = line (which is why run 46766948953 resolved to AUTOINC).
           sed -i "s|^SRCREV:pn-enigma2 = .*|SRCREV:pn-enigma2 = \"${{ inputs.enigma2_srcrev }}\"|" "$BB"
           sed -i "s|^SRCREV:pn-libdreamdvd = .*|SRCREV:pn-libdreamdvd = \"${{ inputs.libdreamdvd_srcrev }}\"|" "$DD"
           if [ "${{ inputs.skip_patch }}" = "true" ]; then
             sed -i '/ram-timeshift-prs.patch/d' "$BB"
             sed -i '/mixaudio-timeshift-sync.patch/d' "$BB"
           fi
-          echo '--- enigma2.bbappend ---'; cat "$BB"
+          echo '--- enigma2.bbappend (head) ---'; head -n 35 "$BB"
           echo '--- libdreamdvd bbappend ---'; cat "$DD"
 
-      - name: Initialise build environment
+      - name: Initialise native build environment
         run: |
-          set -e
+          set -euo pipefail
           cd openpli-oe-core
           MACHINE=${{ inputs.machine }} DISTRO=${{ inputs.distro }} make init
           BD="$(find build* -name env.source -printf '%h\n' | head -1)"
-          test -n "$BD" || { echo "::error::env.source not found after make init"; find . -maxdepth 4 -name env.source; exit 1; }
+          test -n "$BD" || {
+            echo "::error::env.source not found after make init"
+            find . -maxdepth 4 -name env.source
+            exit 1
+          }
+          for cfg in openpli.conf site.conf local.conf bblayers.conf; do
+            test -e "$BD/conf/$cfg" || { echo "::error::missing $BD/conf/$cfg after make init"; exit 1; }
+          done
           echo "BD=$BD" >> "$GITHUB_ENV"
           echo "Build dir: $BD"
-          # Keep sstate in workspace for cache action
-          echo "MACHINE ?= \"${{ inputs.machine }}\"" >> "$BD/conf/local.conf"
-          echo "SSTATE_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache\"" >> "$BD/conf/local.conf"
-          echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\"" >> "$BD/conf/local.conf"
-          echo "BB_GENERATE_MIRROR_TARBALLS = \"0\"" >> "$BD/conf/local.conf"
-          echo "INHERIT += \"rm_work\"" >> "$BD/conf/local.conf"
-          # wrynose OE-core defaultsetup.conf has `INIT_MANAGER ??= "systemd"`,
-          # which requires init-manager-systemd.inc and appends "systemd" to
-          # DISTRO_FEATURES. OpenPLi is a sysvinit distro; having both makes
-          # systemd skip itself ("conflicting sysvinit") while eudev also skips
-          # ("conflicting systemd"), leaving no provider for 'systemd'/'udev'.
-          # local.conf is included BEFORE defaultsetup.conf, so a hard `=`
-          # here wins over the `??=` default and selects the sysvinit include.
-          echo 'INIT_MANAGER = "sysvinit"' >> "$BD/conf/local.conf"
-          # OpenPLi's openpli-common.conf sets
-          #   FULL_OPTIMIZATION = "-Os -pipe ${DEBUG_FLAGS}"
-          # but DEBUG_FLAGS is defined in OpenPLi's own oe-core, which we
-          # overrode with wrynose. It therefore stays literal and gets passed
-          # to gcc as "${DEBUG_FLAGS}", which the compiler treats as a linker
-          # input file -> every autoconf conftest fails with
-          # "cannot compute suffix of object files: cannot compile".
-          # Define it to the standard empty value (no debug flags).
-          echo 'DEBUG_FLAGS = ""' >> "$BD/conf/local.conf"
-          # Same hybrid issue for other variables OpenPLi expects its own
-          # oe-core to define. Without these, literal ${VAR} strings leak
-          # into DISTRO_FEATURES and CACHE/DEPLOY_DIR paths.
-          echo 'DISTRO_FEATURES_LIBC = ""' >> "$BD/conf/local.conf"
-          echo 'LIBC = "glibc"' >> "$BD/conf/local.conf"
-          echo 'IMAGE_BASENAME = "openpli-image"' >> "$BD/conf/local.conf"
-          # OpenPLi's PACKAGE_DEBUG_SPLIT_STYLE = "debug-without-src" makes
-          # newer OE-core create gdb auto-load dirs with the full TMPDIR path
-          # embedded. bitbake 2.20 sstate rejects those with
-          # "sstate found a tmpdir path reference ... must be removed"
-          # (glib-2.0-native do_populate_sysroot failed in run 46839863182).
-          # We ship no debug packages, so disable debug splitting entirely.
-          echo 'INHIBIT_PACKAGE_DEBUG_SPLIT = "1"' >> "$BD/conf/local.conf"
-          # meta-openpli ships python3-scikit-build-core 0.11.0 but wrynose's
-          # python3-pybind11 3.0.1 needs >= 0.11.2 ("scikit-build-core version
-          # 0.11.0 is too old"), so do_compile fails. meta-python (in BBLAYERS)
-          # provides 0.12.2 - force that newer version.
-          echo 'PREFERRED_VERSION_python3-scikit-build-core = "0.12.2"' >> "$BD/conf/local.conf"
-          # For class-native builds the PN is python3-scikit-build-core-native,
-          # so bitbake's versionVariableMatch() needs the -native suffixed
-          # variable (see OE-core's PREFERRED_VERSION_rust-native pattern).
-          echo 'PREFERRED_VERSION_python3-scikit-build-core-native = "0.12.2"' >> "$BD/conf/local.conf"
-          # scikit-build-core 0.12.2 declares the Python 3.14 free-threading
-          # classifier "Programming Language :: Python :: Free Threading ::
-          # 4 - Resilient". meta-openpli's python3-packaging 24.2 rejects it
-          # ("Unknown classifier"), while OE-core's 26.0 knows it. Force 26.0
-          # for both target and native (bitbake needs the -native suffix).
-          echo 'PREFERRED_VERSION_python3-packaging = "26.0"' >> "$BD/conf/local.conf"
-          echo 'PREFERRED_VERSION_python3-packaging-native = "26.0"' >> "$BD/conf/local.conf"
-          # Same class of problem, different package: hatchling validates every
-          # classifier in pyproject.toml against the trove-classifiers list and
-          # hard-fails on unknown ones. meta-openpli ships 2025.3.19.19, which
-          # has zero "Free Threading" classifiers, so python3-urllib3 died with
-          #   ValueError: Unknown classifier in field `project.classifiers`:
-          #   Programming Language :: Python :: Free Threading :: 2 - Beta
-          # (run 47152864978). oe-core ships 2026.1.14.14, which has all five,
-          # including that exact string. The two recipes are otherwise
-          # byte-identical (same LICENSE/md5/inherit/calver dep), so this is
-          # only a version bump. It matters well beyond urllib3: 101 recipes
-          # inherit python_hatchling and depend on trove-classifiers-native.
-          echo 'PREFERRED_VERSION_python3-trove-classifiers = "2026.1.14.14"' >> "$BD/conf/local.conf"
-          echo 'PREFERRED_VERSION_python3-trove-classifiers-native = "2026.1.14.14"' >> "$BD/conf/local.conf"
-          # Not needed for enigma2 package build; its recipe breaks parse on wrynose bitbake.
-          echo 'BBMASK += "meta-openembedded/meta-oe/recipes-extended/ostree/"' >> "$BD/conf/local.conf"
-          # bitbake 2.20 (wrynose) removed the CVS fetcher entirely, so these two
-          # recipes can never parse. Mask them up-front instead of burning 38
-          # parse attempts (~2 min each) rediscovering it.
-          echo 'BBMASK += "meta-openpli/recipes-multimedia/dvbtools/dvbstream_cvs.bb"' >> "$BD/conf/local.conf"
-          echo 'BBMASK += "meta-openpli/recipes-multimedia/dvbtools/dvbtune_cvs.bb"' >> "$BD/conf/local.conf"
-          # Trim unrelated BSP/vendor layers to avoid parse failures unrelated to multibox/enigma2.
-          BD="$BD" python3 - <<'PY'
-          import os, pathlib, re
-          bbl = pathlib.Path(os.environ["BD"]) / "conf" / "bblayers.conf"
-          st = bbl.read_text()
-          keep = ('meta-local', 'meta-openembedded/meta-oe', 'meta-openembedded/meta-filesystems',
-                  'meta-openembedded/meta-multimedia', 'meta-openembedded/meta-networking',
-                  'meta-openembedded/meta-python', 'meta-openembedded/meta-webserver',
-                  'meta-openembedded/meta-initramfs', 'openembedded-core/meta', 'meta-openpli',
-                  'meta-qt5', 'meta-lts-mixins', 'meta-clang', 'meta-maxytec')
-          m = re.search(r'^BBLAYERS\s*=\s*"([^"]*)"', st, flags=re.M)
-          if m:
-              paths = m.group(1).split()
-              kept = [x for x in paths if any(k in x for k in keep)]
-              dropped = [x for x in paths if x not in kept]
-              for d in dropped:
-                  print('dropping', d)
-              st = st[:m.start(1)] + ' '.join(kept) + st[m.end(1):]
-              bbl.write_text(st)
-              print('BBLAYERS now', len(kept), 'layers')
-          PY
-          tail -n 60 "$BD/conf/bblayers.conf"
-          tail -n 30 "$BD/conf/local.conf"
+          {
+            echo "MACHINE ?= \"${{ inputs.machine }}\""
+            echo "SSTATE_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache\""
+            echo "DL_DIR = \"$GITHUB_WORKSPACE/openpli-oe-core/downloads\""
+            echo "BB_GENERATE_MIRROR_TARBALLS = \"0\""
+            echo "INHERIT += \"rm_work\""
+          } >> "$BD/conf/local.conf"
+          echo '--- conf/local.conf ---'
+          cat "$BD/conf/local.conf"
 
-      - name: Restore sstate (private Release, cross-branch)
+      - name: Restore sstate (Release cache, cross-branch)
         id: sstate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1122,80 +474,123 @@ jobs:
           rm -rf "$WORK"
           echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           du -sh "$DEST" || true
-          { echo "### sstate restore: private Release $SSTATE_RELEASE_TAG"; du -sh "$DEST" || true; } >> "$GITHUB_STEP_SUMMARY"
-          echo '--- sstate restored from private Release ---'
+          { echo "### sstate restore: Release $SSTATE_RELEASE_TAG"; du -sh "$DEST" || true; } >> "$GITHUB_STEP_SUMMARY"
+          echo '--- sstate restored from Release ---'
 
-      - name: Verify recipe/patch
+      - name: Verify native recipe/patch configuration
         run: |
-          set -e
+          set -euo pipefail
           cd openpli-oe-core
           source "$BD/env.source"
           cd "$BD"
-          bitbake-layers show-layers | tail -n +1 | sed -n '1,120p'
-          # Drop dangling .bbappends (scarthgap-era versioned appends with no wrynose base recipe)
-          # so they don't cause parse halts. Then auto-mask any remaining unparseable recipes.
-          python3 "$GITHUB_WORKSPACE/builder/scripts/drop-dangling-bbappend.py" "$PWD/.." || exit 1
-          # These bbappends carry build-critical patches. The dropper used to
-          # index only meta-* recipes, so anything appending an openembedded-core
-          # recipe (glibc_2.%, busybox_1.3%, linux-libc-headers_6.%, ...) looked
-          # dangling and was deleted - which is how linux-libc-headers lost
-          # audio_video_ioctl.patch and libdreamdvd failed to compile with
-          # 'VIDEO_GET_FRAME_RATE' undeclared. Assert they survive.
-          for must in \
-            meta-openpli/recipes-kernel/linux-libc-headers/linux-libc-headers_6.%.bbappend \
-            meta-openpli/recipes-core/glibc/glibc_2.%.bbappend \
-            meta-openpli/recipes-core/busybox/busybox_1.3%.bbappend
-          do
-            test -f "../$must" || { echo "::error::bbappend wrongly dropped: $must"; exit 1; }
-          done
-          echo '--- critical bbappends present ---'
-          # Never mask recipes enigma2 depends on; they must stay buildable.
-          # NOTE: already inside $BD, so use relative conf/local.conf.
-          for dep in libudfread dvdauthor libdreamdvd; do
-            if grep -q "^BBMASK.*${dep}" conf/local.conf; then
-              sed -i "/BBMASK.*${dep}/d" conf/local.conf
-              echo "unmasked $dep"
-            fi
-          done
-          bash "$GITHUB_WORKSPACE/builder/scripts/parse-automask.sh" "$PWD/.." || exit 1
 
-          # Guard: enigma2's runtime deps must have providers. The dvdauthor
-          # failure happened because the recipe got auto-masked as unparseable,
-          # leaving "Nothing RPROVIDES". Fail early with a clear message instead
-          # of a confusing RDEPENDS error later.
-          echo '--- checking critical providers (informational) ---'
-          # NOTE: we are already inside $BD here, so use relative conf/ paths.
-          # This is informational only: a per-recipe `bitbake -e` is stricter
-          # than the real gate and must not abort the run before the actual
-          # enigma2 graph is tested below.
-          for prov in dvdauthor libudfread libdreamdvd; do
-            if bitbake -e "$prov" >"/tmp/bb-${prov}.txt" 2>&1; then
-              echo "provider OK: $prov"
-            else
-              echo "::warning::bitbake -e $prov failed (see diagnostics below)"
-              echo "--- BBMASK entries mentioning $prov ---"
-              grep -n "$prov" conf/local.conf || echo "(not masked)"
-              echo "--- ERROR lines for $prov ---"
-              grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" "/tmp/bb-${prov}.txt" | head -n 40 || echo "(none captured)"
-            fi
-          done
+          echo '=== layers ==='
+          bitbake-layers show-layers
 
-          bitbake -e glibc > /tmp/bb-glibc.txt 2>/tmp/bb-glibc.err || { tail -n 80 /tmp/bb-glibc.err; exit 1; }
-          # glibc patches here are written for glibc 2.39 (scarthgap). wrynose
-          # ships 2.43 where 0006-...-remove-arc4random-implementation.patch
-          # applies only partially: it strips
-          #   #include <not-cancel.h>            (hunk succeeds)
-          # but fails to rename
-          #   __getrandom_nocancel_nostatus -> _direct  (hunk fails)
-          # leaving malloc.c using a helper whose declaration was removed.
-          # The patch only exists to make `passwd` work on kernel 3.x; this
-          # machine runs 4.4.176 and glibc 2.43 falls back to /dev/urandom on
-          # ENOSYS anyway. Assert it is gone and the other three are kept.
-          GURI=$(grep -m1 '^SRC_URI=' /tmp/bb-glibc.txt | cut -d'"' -f2)
-          echo "glibc SRC_URI=$GURI"
+          get_var() {
+            grep -m1 "^${1}=" "$2" | cut -d'"' -f2 || true
+          }
+
+          # 1. enigma2 assertions
+          if ! bitbake -e enigma2 > /tmp/bb-e.txt 2> /tmp/bb-e.err; then
+            echo "::error::bitbake -e enigma2 failed"
+            grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" /tmp/bb-e.err | head -n 60 || true
+            tail -n 120 /tmp/bb-e.err
+            exit 1
+          fi
+          E2_MACHINE=$(get_var MACHINE /tmp/bb-e.txt)
+          E2_DISTRO=$(get_var DISTRO /tmp/bb-e.txt)
+          E2_SRCREV=$(get_var SRCREV /tmp/bb-e.txt)
+          E2_URI=$(get_var SRC_URI /tmp/bb-e.txt)
+          E2_EXTRA=$(get_var EXTRA_OECONF /tmp/bb-e.txt)
+          E2_MEDIA=$(get_var 'PREFERRED_PROVIDER_virtual/enigma2-mediaservice' /tmp/bb-e.txt)
+          echo "enigma2: MACHINE=$E2_MACHINE DISTRO=$E2_DISTRO SRCREV=$E2_SRCREV media=$E2_MEDIA"
+          test "$E2_MACHINE" = "${{ inputs.machine }}" || { echo "::error::MACHINE mismatch: $E2_MACHINE"; exit 1; }
+          test "$E2_DISTRO" = "${{ inputs.distro }}" || { echo "::error::DISTRO mismatch: $E2_DISTRO"; exit 1; }
+          test "$E2_SRCREV" = "${{ inputs.enigma2_srcrev }}" || { echo "::error::enigma2 SRCREV mismatch: $E2_SRCREV"; exit 1; }
+          echo "$E2_URI" | grep -q 'dmxcsa-kernel-descrambler.patch' || { echo "::error::dmxcsa patch missing"; exit 1; }
+          if [ "${{ inputs.skip_patch }}" != "true" ]; then
+            echo "$E2_URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::ram-timeshift-prs.patch missing"; exit 1; }
+            echo "$E2_URI" | grep -q 'mixaudio-timeshift-sync.patch' || { echo "::error::mixaudio-timeshift-sync.patch missing"; exit 1; }
+          fi
+          if [ "${{ inputs.machine }}" = "multibox" ]; then
+            test "$E2_MEDIA" = "enigma2-plugin-systemplugins-servicehisilicon" || {
+              echo "::error::unexpected virtual/enigma2-mediaservice provider: $E2_MEDIA"
+              exit 1
+            }
+            echo "$E2_URI" | grep -q 'egl-novaler4k.patch' || { echo "::error::egl-novaler4k.patch missing"; exit 1; }
+            echo "$E2_EXTRA" | grep -q -- '--with-egl' || { echo "::error::--with-egl missing from EXTRA_OECONF"; exit 1; }
+            EGL_ENABLED=$(get_var EGL_OPENPLI_ENABLED /tmp/bb-e.txt)
+            test "$EGL_ENABLED" = "1" || { echo "::error::EGL_OPENPLI_ENABLED=$EGL_ENABLED"; exit 1; }
+
+            bitbake -e maxytec-mali-multibox > /tmp/bb-mali.txt 2> /tmp/bb-mali.err \
+              || { tail -n 60 /tmp/bb-mali.err; exit 1; }
+            MALI_ENABLED=$(get_var EGL_MALI_ENABLED /tmp/bb-mali.txt)
+            MALI_URI=$(get_var SRC_URI /tmp/bb-mali.txt)
+            test "$MALI_ENABLED" = "1" || { echo "::error::EGL_MALI_ENABLED=$MALI_ENABLED"; exit 1; }
+            echo "$MALI_URI" | grep -q 'hisi3798mv200-opengl-20200915.tar.gz' \
+              || { echo "::error::EGL headers tarball missing from maxytec-mali-multibox"; exit 1; }
+            echo 'OK: EGL backend queued (gEGLDC + HisiWindowProvider)'
+          fi
+
+          # 2. servicehisilicon pin
+          bitbake -e enigma2-plugin-systemplugins-servicehisilicon > /tmp/bb-sh.txt 2> /tmp/bb-sh.err \
+            || { tail -n 60 /tmp/bb-sh.err; exit 1; }
+          SH_REV=$(get_var SRCREV /tmp/bb-sh.txt)
+          echo "servicehisilicon SRCREV=$SH_REV"
+          test "$SH_REV" = "aef44fc650a8d782969d891c04eeeadbfc664518" || {
+            echo "::error::servicehisilicon SRCREV mismatch: $SH_REV"
+            exit 1
+          }
+
+          # 3. libdreamdvd pin
+          bitbake -e libdreamdvd > /tmp/bb-ddvd.txt 2> /tmp/bb-ddvd.err \
+            || { tail -n 60 /tmp/bb-ddvd.err; exit 1; }
+          DD_REV=$(get_var SRCREV /tmp/bb-ddvd.txt)
+          echo "libdreamdvd SRCREV=$DD_REV"
+          test "$DD_REV" = "${{ inputs.libdreamdvd_srcrev }}" || {
+            echo "::error::libdreamdvd SRCREV mismatch: $DD_REV"
+            exit 1
+          }
+
+          # 4. Python 3.14.11
+          bitbake -e python3 > /tmp/bb-py.txt 2> /tmp/bb-py.err \
+            || { tail -n 60 /tmp/bb-py.err; exit 1; }
+          PY_PV=$(get_var PV /tmp/bb-py.txt)
+          echo "python3 PV=$PY_PV"
+          test "$PY_PV" = "3.14.11" || {
+            echo "::error::python3 PV mismatch: $PY_PV (expected 3.14.11)"
+            exit 1
+          }
+
+          # 5. glib-2.0 (1:2.88.4-r1)
+          bitbake -e glib-2.0 > /tmp/bb-glib.txt 2> /tmp/bb-glib.err \
+            || { tail -n 60 /tmp/bb-glib.err; exit 1; }
+          GLIB_PV=$(get_var PV /tmp/bb-glib.txt)
+          GLIB_PE=$(get_var PE /tmp/bb-glib.txt)
+          GLIB_PR=$(get_var PR /tmp/bb-glib.txt)
+          echo "glib-2.0 PE=$GLIB_PE PV=$GLIB_PV PR=$GLIB_PR"
+          test "$GLIB_PV" = "2.88.4" || { echo "::error::glib-2.0 PV mismatch: $GLIB_PV"; exit 1; }
+          test "$GLIB_PE" = "1" || { echo "::error::glib-2.0 PE mismatch: $GLIB_PE"; exit 1; }
+          test "$GLIB_PR" = "r1" || { echo "::error::glib-2.0 PR mismatch: $GLIB_PR"; exit 1; }
+
+          # 6. glibc (2.43+git0+124e9adcd4-r1, 0006 removed, 0001/0005 kept)
+          bitbake -e glibc > /tmp/bb-glibc.txt 2> /tmp/bb-glibc.err \
+            || { tail -n 60 /tmp/bb-glibc.err; exit 1; }
+          GLIBC_PV=$(get_var PV /tmp/bb-glibc.txt)
+          GLIBC_PR=$(get_var PR /tmp/bb-glibc.txt)
+          GLIBC_REV=$(get_var SRCREV_glibc /tmp/bb-glibc.txt)
+          GURI=$(get_var SRC_URI /tmp/bb-glibc.txt)
+          echo "glibc PV=$GLIBC_PV PR=$GLIBC_PR SRCREV_glibc=$GLIBC_REV"
+          test "$GLIBC_PV" = "2.43+git" || { echo "::error::glibc PV mismatch: $GLIBC_PV"; exit 1; }
+          test "$GLIBC_PR" = "r1" || { echo "::error::glibc PR mismatch: $GLIBC_PR"; exit 1; }
+          test "$GLIBC_REV" = "124e9adcd407737f0462aa4ba38a37678e8941ec" || {
+            echo "::error::glibc SRCREV_glibc mismatch: $GLIBC_REV"
+            exit 1
+          }
           case "$GURI" in
             *0006-PATCH-remove-arc4random-implementation.patch*)
-              echo '::error::glibc still carries 0006-remove-arc4random (breaks do_patch on glibc 2.43)'
+              echo '::error::glibc still carries 0006-remove-arc4random'
               exit 1 ;;
           esac
           for keep in 0001-ptrace-protect-ptrace_peeksiginfo_args-from-redefint \
@@ -1205,84 +600,30 @@ jobs:
               *) echo "::error::glibc lost required patch: $keep"; exit 1 ;;
             esac
           done
-          echo 'glibc patch set verified'
 
-          if ! bitbake -e enigma2 > /tmp/bb-e.txt 2>/tmp/bb-e.err; then
-            echo "::error::bitbake -e enigma2 failed"
-            echo '--- ERROR lines ---'
-            grep -nE "ERROR|Nothing RPROVIDES|no buildable providers|Multiple providers|Conflicting|Missing or unbuildable|Please set a valid SRCREV|ExpansionError" /tmp/bb-e.err | head -n 60 || true
-            echo '--- tail ---'
-            tail -n 200 /tmp/bb-e.err
+          # 7. ofgwrite (native bool-is-a-keyword.patch + feed pin)
+          bitbake -e ofgwrite > /tmp/bb-ofg.txt 2> /tmp/bb-ofg.err \
+            || { tail -n 60 /tmp/bb-ofg.err; exit 1; }
+          OFG_REV=$(get_var SRCREV /tmp/bb-ofg.txt)
+          OFG_URI=$(get_var SRC_URI /tmp/bb-ofg.txt)
+          echo "ofgwrite SRCREV=$OFG_REV"
+          test "$OFG_REV" = "f09040bb0df239b7cf1775d4b6a77dc8ceb9e2d1" || {
+            echo "::error::ofgwrite SRCREV mismatch: $OFG_REV"
             exit 1
-          fi
-          grep -E '^MACHINE=|^DISTRO=|^PACKAGE_ARCH=|^SRCREV=' /tmp/bb-e.txt | head -20
-          SRCREV=$(grep -m1 '^SRCREV=' /tmp/bb-e.txt | cut -d'"' -f2)
-          URI=$(grep -m1 '^SRC_URI=' /tmp/bb-e.txt | cut -d'"' -f2)
-          echo "SRCREV=$SRCREV"
-          echo "SRC_URI=$URI"
-          test "$SRCREV" = "${{ inputs.enigma2_srcrev }}" || { echo "::error::SRCREV mismatch"; exit 1; }
-          echo "$URI" | grep -q 'dmxcsa-kernel-descrambler.patch' || { echo "::error::dmxcsa patch missing from SRC_URI"; exit 1; }
-          if [ "${{ inputs.skip_patch }}" != "true" ]; then
-            echo "$URI" | grep -q 'ram-timeshift-prs.patch' || { echo "::error::patch missing from SRC_URI"; exit 1; }
-            echo "$URI" | grep -q 'mixaudio-timeshift-sync.patch' || { echo "::error::mixaudio patch missing from SRC_URI"; exit 1; }
-          fi
-
-          # Mali EGL backend assertions (multibox only). Fail here, minutes in,
-          # rather than after a full build that silently kept gFBDC.
-          if [ "${{ inputs.machine }}" = "multibox" ]; then
-            echo '--- EGL backend assertions ---'
-            echo "$URI" | grep -q 'egl-novaler4k.patch' || { echo "::error::egl-novaler4k.patch missing from enigma2 SRC_URI"; exit 1; }
-            grep -q -- '--with-egl' /tmp/bb-e.txt || { echo "::error::--with-egl missing from enigma2 EXTRA_OECONF"; exit 1; }
-            EGL_ENABLED=$(grep -m1 '^EGL_OPENPLI_ENABLED=' /tmp/bb-e.txt | cut -d'"' -f2 || true)
-            echo "EGL_OPENPLI_ENABLED=$EGL_ENABLED"
-            [ "$EGL_ENABLED" = "1" ] || { echo "::error::EGL_OPENPLI_ENABLED is not 1 - enigma2.bbappend did not take effect"; exit 1; }
-            bitbake -e maxytec-mali-multibox > /tmp/bb-mali.txt 2>/tmp/bb-mali.err \
-              || { tail -n 60 /tmp/bb-mali.err; echo "::error::bitbake -e maxytec-mali-multibox failed"; exit 1; }
-            MALI_ENABLED=$(grep -m1 '^EGL_MALI_ENABLED=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
-            MALI_URI=$(grep -m1 '^SRC_URI=' /tmp/bb-mali.txt | cut -d'"' -f2 || true)
-            echo "EGL_MALI_ENABLED=$MALI_ENABLED"
-            echo "mali SRC_URI=$MALI_URI"
-            [ "$MALI_ENABLED" = "1" ] || { echo "::error::mali bbappend did not enable EGL header staging"; exit 1; }
-            echo "$MALI_URI" | grep -q 'hisi3798mv200-opengl-20200915.tar.gz' \
-              || { echo "::error::EGL headers tarball missing from maxytec-mali-multibox SRC_URI"; exit 1; }
-            echo 'OK: EGL backend queued (gEGLDC + HisiWindowProvider)'
-          fi
-          bitbake -e libdreamdvd > /tmp/bb-ddvd.txt 2>/tmp/bb-ddvd.err || { tail -n 80 /tmp/bb-ddvd.err; exit 1; }
-          DDREV=$(grep -m1 '^SRCREV=' /tmp/bb-ddvd.txt | cut -d'"' -f2)
-          echo "libdreamdvd SRCREV=$DDREV"
-          test "$DDREV" = "${{ inputs.libdreamdvd_srcrev }}" || { echo "::error::libdreamdvd SRCREV mismatch"; exit 1; }
-
-          # hatchling validates every pyproject.toml classifier against the
-          # trove-classifiers list and hard-fails on unknown ones. meta-openpli
-          # ships 2025.3.19.19 which has zero "Free Threading" classifiers, so
-          # python3-urllib3 died with
-          #   ValueError: Unknown classifier ... Free Threading :: 2 - Beta
-          # (run 47152864978). oe-core's 2026.1.14.14 has all five. 101 recipes
-          # inherit python_hatchling and depend on trove-classifiers-native, so
-          # assert the newer version actually won before spending 3 hours.
-          bitbake -e python3-trove-classifiers > /tmp/bb-tc.txt 2>/tmp/bb-tc.err \
-            || { tail -n 60 /tmp/bb-tc.err; echo "::error::bitbake -e python3-trove-classifiers failed"; exit 1; }
-          TCPV=$(grep -m1 '^PV=' /tmp/bb-tc.txt | cut -d'"' -f2)
-          echo "trove-classifiers PV=$TCPV"
-          case "$TCPV" in
-            2026.*) ;;
-            *) echo "::error::trove-classifiers resolved to $TCPV; needs 2026.1.14.14 (older lacks the Free Threading classifiers)"; exit 1 ;;
-          esac
-
-          # gcc 15 defaults to C23, where `bool` is a keyword, so ofgwrite's
-          # `typedef int bool;` (flashcp.c:48) is a hard error:
-          #   error: 'bool' cannot be defined via 'typedef'
-          #   make: *** [<builtin>: flashcp.o] Error 1
-          # (run 47194727795). Our bbappend pins -std=gnu17. Assert it really
-          # reached the recipe, otherwise the build dies ~2.5 hours in.
-          bitbake -e ofgwrite > /tmp/bb-ofg.txt 2>/tmp/bb-ofg.err \
-            || { tail -n 60 /tmp/bb-ofg.err; echo "::error::bitbake -e ofgwrite failed"; exit 1; }
-          if ! grep -q -- '-std=gnu17' /tmp/bb-ofg.txt; then
-            echo "::error::ofgwrite CFLAGS does not contain -std=gnu17; flashcp.c will fail under gcc 15's default C23"
-            grep -m3 -E '^CFLAGS' /tmp/bb-ofg.txt || true
+          }
+          echo "$OFG_URI" | grep -q 'bool-is-a-keyword.patch' || {
+            echo "::error::ofgwrite missing native bool-is-a-keyword.patch"
             exit 1
-          fi
-          echo "ofgwrite CFLAGS carries -std=gnu17"
+          }
+
+          # 8. dmxcsa (PV=2.0)
+          bitbake -e dmxcsa > /tmp/bb-dmx.txt 2> /tmp/bb-dmx.err \
+            || { tail -n 60 /tmp/bb-dmx.err; exit 1; }
+          DMX_PV=$(get_var PV /tmp/bb-dmx.txt)
+          echo "dmxcsa PV=$DMX_PV"
+          test "$DMX_PV" = "2.0" || { echo "::error::dmxcsa PV mismatch: $DMX_PV"; exit 1; }
+
+          echo '=== All native recipe/patch assertions PASSED ==='
 
       - name: Build enigma2 package
         id: build
@@ -1291,25 +632,7 @@ jobs:
           cd openpli-oe-core
           source "$BD/env.source"
           cd "$BD"
-          du -sh sstate-cache 2>/dev/null || true
-          # -k (--continue) is essential here, not cosmetic.
-          #
-          # Runs 5, 6 and 7 each spent ~3 hours and each surfaced exactly ONE
-          # failure (libudfread, urllib3, ofgwrite). bitbake stops the whole
-          # graph at the first failing task, so every run only ever reveals
-          # the single next problem - and rust-llvm-native alone takes ~2
-          # hours of that. At that rate the remaining ~1,181 untested tasks
-          # would take many more runs, i.e. days.
-          #
-          # With -k, bitbake finishes every task that does not depend on a
-          # failed one, so a single run reports ALL the remaining breakages
-          # at once. The run still fails (correctly) if anything failed, but
-          # we can fix several recipes per iteration instead of one.
-          #
-          # The exit status is preserved: bitbake returns non-zero if any
-          # task failed, so the failure handling below still runs.
-          # Tee the console so the failure summary can be parsed reliably
-          # (tmp/log/cooker/* is not guaranteed to exist or to be complete).
+          du -sh "$GITHUB_WORKSPACE/openpli-oe-core/sstate-cache" 2>/dev/null || true
           set +e
           time bitbake -k enigma2 dmxcsa 2>&1 | tee /tmp/bitbake.log
           rc=${PIPESTATUS[0]}
@@ -1318,8 +641,6 @@ jobs:
             echo "BUILD OK"
           else
             echo "::error::bitbake enigma2/dmxcsa failed (rc=$rc)"
-            # Enumerate EVERY failed task. This is the whole point of -k:
-            # one run should reveal all remaining breakages at once.
             echo '=== all failed tasks ==='
             grep -oE '^ERROR: Task \([^)]*\) failed with exit code' /tmp/bitbake.log \
               | sed 's/^ERROR: Task (//; s/) failed with exit code$//' | sort -u || true
@@ -1331,8 +652,6 @@ jobs:
                 grep -nE 'error:|Error [0-9]|undefined reference|\*\*\*' "$lg" 2>/dev/null | head -8 || true
               fi
             done
-            # Dump the real compiler error from config.log - the console tail
-            # only shows "cannot compute suffix of object files", not the cause.
             echo '=== failed task config.log files ==='
             find tmp/work -path '*temp/log.do_configure*' -newermt '-2 hours' -print 2>/dev/null | head -20 || true
             for f in $(find tmp/work -name config.log -newermt '-2 hours' 2>/dev/null | head -10); do
@@ -1344,13 +663,14 @@ jobs:
             exit "$rc"
           fi
 
-      - name: Collect ipk
+      - name: Collect and validate ipk
+        id: collect
         if: always()
         run: |
           set -e
           mkdir -p out
-          DEPLOY="openpli-oe-core/${BD}/tmp/deploy"
-          if [ -n "${BD:-}" ] && [ -d "$DEPLOY" ]; then
+          DEPLOY="openpli-oe-core/${BD:-build}/tmp/deploy"
+          if [ -d "$DEPLOY" ]; then
             find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' -o -name 'dmxcsa*.ipk' -o -name 'kernel-module-dmxcsa*.ipk' \) -printf '%10s  %p\n' | sort -k2 || true
             find "$DEPLOY" \( -name 'enigma2*.ipk' -o -name 'enigma2*.deb' -o -name 'dmxcsa*.ipk' -o -name 'kernel-module-dmxcsa*.ipk' \) -exec cp -v {} out/ \; || true
           else
@@ -1358,16 +678,24 @@ jobs:
           fi
           for f in out/*.ipk out/*.deb; do [ -f "$f" ] || continue; sha256sum "$f"; done || true
 
-          # --- verify the shipped .pyc layout ---
-          # automake 1.18.1's lib/py-compile byte-compiles enigma2's
-          # install_PYTHON modules with importlib.util.cache_from_source, i.e.
-          # into __pycache__/*.cpython-314.pyc. enigma2 installs only
-          # StartEnigma.py as a source, so that layout leaves no importable
-          # module and the box dies with
-          #   ModuleNotFoundError: No module named 'Tools.Profile'
-          # The feed image (automake 1.16) ships 292 flat .pyc and no
-          # __pycache__; the enigma2.bbappend do_install:append restores that.
-          # Refuse to upload an ipk that regressed.
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            echo "::warning::build step did not succeed (${{ steps.build.outcome }}); running diagnostic package checks only"
+            if ls out/*.ipk >/dev/null 2>&1; then
+              BASELINE="$GITHUB_WORKSPACE/builder/.github/package-baseline.json" \
+                MACHINE="${{ inputs.machine }}" \
+                DEPLOY="$PWD/$DEPLOY" \
+                python3 "$GITHUB_WORKSPACE/builder/.github/scripts/validate-ipks.py" || true
+            fi
+            exit 0
+          fi
+
+          # --- 1. Full opkg control, version, and dependency validation ---
+          BASELINE="$GITHUB_WORKSPACE/builder/.github/package-baseline.json" \
+            MACHINE="${{ inputs.machine }}" \
+            DEPLOY="$PWD/$DEPLOY" \
+            python3 "$GITHUB_WORKSPACE/builder/.github/scripts/validate-ipks.py"
+
+          # --- 2. Verify shipped flat .pyc layout ---
           pyc_tmp=$(mktemp -d)
           for f in out/enigma2_*.ipk; do
             [ -f "$f" ] || continue
@@ -1383,11 +711,11 @@ jobs:
             cached=$(tar tf "$pyc_tmp/d.tar" | grep -c '__pycache__/.*\.pyc$' || true)
             echo "ipk=$f total_pyc=$total in_pycache=$cached"
             if [ "$cached" -ne 0 ]; then
-              echo "::error::$f ships $cached .pyc under __pycache__; enigma2 cannot import them (needs flat .pyc)"
+              echo "::error::$f ships $cached .pyc under __pycache__; enigma2 needs flat .pyc"
               exit 1
             fi
             if [ "$total" -lt 200 ]; then
-              echo "::error::$f has only $total .pyc; expected ~292 flat modules"
+              echo "::error::$f has only $total .pyc; expected >=200 flat modules"
               exit 1
             fi
             rm -f "$pyc_tmp"/* "$pyc_tmp/d.tar"
@@ -1395,13 +723,7 @@ jobs:
           rm -rf "$pyc_tmp"
           echo '--- pyc layout OK (flat, no __pycache__) ---'
 
-          # --- verify the MixAudio timeshift API actually reached SWIG ---
-          # The PRS patch implements setTimeshiftSyncEnabled()/getTimeshiftDelay()
-          # in C++, but SWIG only wraps what lib/service/iservice.h declares.
-          # Without mixaudio-timeshift-sync.patch none of these reach Python and
-          # MixAudio silently refuses to start its RAM timeshift:
-          #   "This Enigma2 version has no stream-clock synchronization recovery"
-          # so pressing pause inside the plugin does nothing.
+          # --- 3. Verify MixAudio timeshift API reached SWIG ---
           api_tmp=$(mktemp -d)
           for f in out/enigma2_*.ipk; do
             [ -f "$f" ] || continue
@@ -1415,9 +737,6 @@ jobs:
               *)     cp "$data" "$api_tmp/d.tar" ;;
             esac
             tar xf "$api_tmp/d.tar" -C "$api_tmp" 2>/dev/null || true
-            # SWIG writes enigma.pyc; automake may leave it flat (the layout we
-            # ship after the flatten fix) or inside __pycache__ as
-            # enigma.cpython-314.pyc. Accept either.
             pyc=$(find "$api_tmp" -name 'enigma.pyc' -o -name 'enigma.cpython-*.pyc' 2>/dev/null | grep -v 'opt-[12]' | head -1)
             [ -n "$pyc" ] || { echo "::error::no enigma.pyc in $f"; exit 1; }
             missing=""
@@ -1429,7 +748,6 @@ jobs:
             done
             if [ -n "$missing" ]; then
               echo "::error::$f is missing SWIG timeshift symbols:$missing"
-              echo "::error::MixAudio will refuse RAM timeshift; check mixaudio-timeshift-sync.patch"
               exit 1
             fi
             echo "ipk=$f timeshift SWIG API present"
@@ -1438,59 +756,54 @@ jobs:
           rm -rf "$api_tmp"
           echo '--- MixAudio timeshift API OK ---'
 
-          # --- verify the Mali EGL backend actually reached the binary ---
-          # Same signature as OpenBH's shipped binary: gEGLDC +
-          # HisiWindowProvider present, gFBDC absent, linked to libMali.so.
-          # file(1) misses UPX on ARM, so test with upx itself first.
+          # --- 4. Verify Mali EGL backend reached the binary ---
           if [ "${{ inputs.machine }}" = "multibox" ]; then
             egl_ipk=$(ls out/enigma2_*.ipk 2>/dev/null | head -n1 || true)
-            if [ -n "$egl_ipk" ]; then
-              egl_tmp=$(mktemp -d)
-              ( cd "$egl_tmp" && ar x "$OLDPWD/$egl_ipk" )
-              egl_control=$(ls "$egl_tmp"/control.tar.* 2>/dev/null | head -1)
-              tar -xOf "$egl_control" ./control > "$egl_tmp/control" 2>/dev/null || true
-              grep -q 'maxytec-mali' "$egl_tmp/control" \
-                || { echo "::error::enigma2 ipk does not depend on the Mali driver package"; grep '^Depends:' "$egl_tmp/control" || true; exit 1; }
-              egl_data=$(ls "$egl_tmp"/data.tar.* 2>/dev/null | head -1)
-              case "$egl_data" in
-                *.zst) zstd -dc "$egl_data" > "$egl_tmp/d.tar" ;;
-                *.gz)  gzip -dc "$egl_data" > "$egl_tmp/d.tar" ;;
-                *)     cp "$egl_data" "$egl_tmp/d.tar" ;;
-              esac
-              tar xf "$egl_tmp/d.tar" -C "$egl_tmp"
-              egl_bin=$(find "$egl_tmp" -type f -path '*/usr/bin/enigma2' | head -n1)
-              [ -n "$egl_bin" ] || { echo "::error::enigma2 binary not found inside $egl_ipk"; exit 1; }
-              if ! command -v upx >/dev/null 2>&1; then
-                sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl >/dev/null
-              fi
-              if upx -t "$egl_bin" >/dev/null 2>&1; then
-                upx -d -o "$egl_tmp/enigma2.plain" "$egl_bin" >/dev/null
-                egl_bin="$egl_tmp/enigma2.plain"
-              fi
-              strings -a "$egl_bin" > "$egl_tmp/e2.strings"
-              egl_n=$(grep -c 'gEGLDC' "$egl_tmp/e2.strings" || true)
-              hisi_n=$(grep -c 'HisiWindowProvider' "$egl_tmp/e2.strings" || true)
-              fb_n=$(grep -c 'gFBDC' "$egl_tmp/e2.strings" || true)
-              echo "EGL check: gEGLDC=$egl_n HisiWindowProvider=$hisi_n gFBDC=$fb_n"
-              if [ "$egl_n" -eq 0 ] || [ "$hisi_n" -eq 0 ]; then
-                echo "::error::EGL backend missing from the packaged binary (gEGLDC/HisiWindowProvider not found)"
-                exit 1
-              fi
-              if [ "$fb_n" -ne 0 ]; then
-                echo "::error::framebuffer backend still present (gFBDC): EGL was not enabled"
-                exit 1
-              fi
-              rm -rf "$egl_tmp"
-              echo '--- Mali EGL backend OK (gEGLDC + HisiWindowProvider, no gFBDC) ---'
-            else
-              echo "::warning::no enigma2 ipk produced; skipping EGL binary check"
+            [ -n "$egl_ipk" ] || { echo "::error::no enigma2 ipk produced"; exit 1; }
+            egl_tmp=$(mktemp -d)
+            ( cd "$egl_tmp" && ar x "$OLDPWD/$egl_ipk" )
+            egl_control=$(ls "$egl_tmp"/control.tar.* 2>/dev/null | head -1)
+            case "$egl_control" in
+              *.zst) zstd -dc "$egl_control" | tar -xOf - ./control > "$egl_tmp/control" ;;
+              *.gz)  gzip -dc "$egl_control" | tar -xOf - ./control > "$egl_tmp/control" ;;
+              *)     tar -xOf "$egl_control" ./control > "$egl_tmp/control" ;;
+            esac
+            grep -q 'maxytec-mali' "$egl_tmp/control" \
+              || { echo "::error::enigma2 ipk does not depend on maxytec-mali"; grep '^Depends:' "$egl_tmp/control" || true; exit 1; }
+            egl_data=$(ls "$egl_tmp"/data.tar.* 2>/dev/null | head -1)
+            case "$egl_data" in
+              *.zst) zstd -dc "$egl_data" > "$egl_tmp/d.tar" ;;
+              *.gz)  gzip -dc "$egl_data" > "$egl_tmp/d.tar" ;;
+              *)     cp "$egl_data" "$egl_tmp/d.tar" ;;
+            esac
+            tar xf "$egl_tmp/d.tar" -C "$egl_tmp"
+            egl_bin=$(find "$egl_tmp" -type f -path '*/usr/bin/enigma2' | head -n1)
+            [ -n "$egl_bin" ] || { echo "::error::enigma2 binary not found inside $egl_ipk"; exit 1; }
+            if ! command -v upx >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl >/dev/null
             fi
+            if upx -t "$egl_bin" >/dev/null 2>&1; then
+              upx -d -o "$egl_tmp/enigma2.plain" "$egl_bin" >/dev/null
+              egl_bin="$egl_tmp/enigma2.plain"
+            fi
+            strings -a "$egl_bin" > "$egl_tmp/e2.strings"
+            egl_n=$(grep -c 'gEGLDC' "$egl_tmp/e2.strings" || true)
+            hisi_n=$(grep -c 'HisiWindowProvider' "$egl_tmp/e2.strings" || true)
+            fb_n=$(grep -c 'gFBDC' "$egl_tmp/e2.strings" || true)
+            echo "EGL check: gEGLDC=$egl_n HisiWindowProvider=$hisi_n gFBDC=$fb_n"
+            if [ "$egl_n" -eq 0 ] || [ "$hisi_n" -eq 0 ]; then
+              echo "::error::EGL backend missing from packaged binary (gEGLDC/HisiWindowProvider not found)"
+              exit 1
+            fi
+            if [ "$fb_n" -ne 0 ]; then
+              echo "::error::framebuffer backend still present (gFBDC): EGL was not enabled"
+              exit 1
+            fi
+            rm -rf "$egl_tmp"
+            echo '--- Mali EGL backend OK (gEGLDC + HisiWindowProvider, no gFBDC) ---'
           fi
 
-          # --- verify the DmxCSA kernel descrambler shipped ---
-          # The enigma2 binary must carry the /sys/module/dmxcsa status
-          # client, the SoftCSANotify module must be in the ipk, and the
-          # dmxcsa module ipk must contain the .ko + init script.
+          # --- 5. Verify DmxCSA kernel descrambler shipped ---
           dmx_tmp=$(mktemp -d)
           for f in out/enigma2_*.ipk; do
             [ -f "$f" ] || continue
@@ -1505,7 +818,7 @@ jobs:
             esac
             tar xf "$dmx_tmp/d.tar" -C "$dmx_tmp"
             grep -q 'Components/SoftCSANotify.pyc' <(tar tf "$dmx_tmp/d.tar") \
-              || { echo "::error::$f is missing Components/SoftCSANotify.pyc (dmxcsa patch not applied?)"; exit 1; }
+              || { echo "::error::$f is missing Components/SoftCSANotify.pyc"; exit 1; }
             dmx_bin=$(find "$dmx_tmp" -type f -path '*/usr/bin/enigma2' | head -n1)
             [ -n "$dmx_bin" ] || { echo "::error::enigma2 binary not found inside $f"; exit 1; }
             if command -v upx >/dev/null 2>&1 && upx -t "$dmx_bin" >/dev/null 2>&1; then
@@ -1517,10 +830,6 @@ jobs:
             echo "ipk=$f DmxCSA client + SoftCSANotify present"
             rm -rf "$dmx_tmp"/* "$dmx_tmp"/.??* 2>/dev/null || true
           done
-          # The .ko lives in the kernel-module-* ipk; the init script in
-          # the plain dmxcsa ipk (kernel-module-split). Pick them by
-          # name - `ls <both> | head -1` used to grab dmxcsa_*.ipk
-          # first (alphabetical) and fail the .ko check on it.
           kmod_ipk=$(ls out/kernel-module-dmxcsa*.ipk 2>/dev/null | head -n1 || true)
           [ -n "$kmod_ipk" ] || { echo "::error::no kernel-module-dmxcsa ipk in out/"; ls -la out/; exit 1; }
           dmx_ipk=$(ls out/dmxcsa_*.ipk 2>/dev/null | head -n1 || true)
@@ -1555,80 +864,48 @@ jobs:
       - name: Free disk before caching
         if: always()
         run: |
-          # actions/cache writes cache.tzst into RUNNER_TEMP
-          # (/home/runner/work/_temp), which lives on / - not on the 99 GB
-          # buildlv that maximize-build-space mounted at GITHUB_WORKSPACE.
-          # So what matters here is free space on /, and only / .
-          #
-          # Run 47152864978 ended at
-          #   /dev/root  146G  145G  512M  100% /
-          # and the save died:
-          #   zstd: error 70 : Write error : cannot write block :
-          #     No space left on device
-          #   /usr/bin/tar: cache.tzst: Wrote only 4096 of 10240 bytes
-          #   Cache save failed.
-          # yet the step still reported success, so ~5,200 built tasks were
-          # silently discarded.
-          #
-          # The durable fix is root-reserve-mb (step "Free disk space");
-          # this step only trims the build tree so entries are not packed
-          # twice, and prints the numbers so a regression is visible.
           cd openpli-oe-core 2>/dev/null || exit 0
+          BD_DIR="${BD:-build}"
           echo '--- before ---'
-          df -h / | tail -1
+          df -h / "$GITHUB_WORKSPACE" | tail -2
           du -sh sstate-cache 2>/dev/null || true
-          du -sh build/tmp/work 2>/dev/null || true
+          du -sh "$BD_DIR/tmp/work" 2>/dev/null || true
           du -sh downloads 2>/dev/null || true
 
-          # Never wipe scratch if the state we actually want is missing.
           if [ ! -d sstate-cache ]; then
             echo '::warning::no sstate-cache directory; skipping cleanup'
             exit 0
           fi
-          # Keep out/ (holds the artifact) - it lives outside this tree anyway.
-          # tmp/work is pure scratch: everything worth keeping lives in
-          # sstate-cache. downloads/ is not cached at all (many GB of tarballs,
-          # re-fetched quickly).
-          rm -rf build/tmp/work build/tmp/sysroots-components \
-                 build/tmp/sysroots-uninative build/tmp/work-shared 2>/dev/null || true
+          rm -rf "$BD_DIR/tmp/work" "$BD_DIR/tmp/sysroots-components" \
+                 "$BD_DIR/tmp/sysroots-uninative" "$BD_DIR/tmp/work-shared" 2>/dev/null || true
           rm -rf downloads 2>/dev/null || true
-          find build/tmp -maxdepth 1 -type d \( -name 'work*' -o -name 'sysroots*' \) \
+          find "$BD_DIR/tmp" -maxdepth 1 -type d \( -name 'work*' -o -name 'sysroots*' \) \
                -exec rm -rf {} + 2>/dev/null || true
 
-          # Clear stale action-cache staging dirs. The restored tarball lands
-          # in RUNNER_TEMP/<uuid>/cache.tzst, so a plain *.tzst glob misses
-          # it - that is exactly the bug that let 1.17 GB sit on / through a
-          # whole run. Remove the whole staging tree, and the UUID
-          # subdirectories left behind by earlier action steps.
           rm -rf /home/runner/work/_temp/*/ 2>/dev/null || true
           rm -f /home/runner/work/_temp/*.tzst 2>/dev/null || true
-          # RUNNER_TEMP now points at the buildlv, so clear its leftovers too.
           rm -rf "$GITHUB_WORKSPACE/.cache-tmp"/* 2>/dev/null || true
 
           echo '--- after ---'
-          df -h / | tail -1
+          df -h / "$GITHUB_WORKSPACE" | tail -2
           du -sh sstate-cache 2>/dev/null || true
 
-          # The save stages its tarball under TMPDIR, which we now point at
-          # $GITHUB_WORKSPACE/.cache-tmp on the 99 GB buildlv. Check THAT
-          # filesystem, and only warn: the ipk is already in out/ and a red
-          # build for a cache problem would be misleading.
           mkdir -p "$GITHUB_WORKSPACE/.cache-tmp"
           AVAIL_MB=$(df --block-size=1M --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' ')
           SSTATE_MB=$(du -sm sstate-cache 2>/dev/null | cut -f1)
           echo "free on workspace volume: ${AVAIL_MB} MB (sstate-cache ${SSTATE_MB:-?} MB)"
           NEED_MB=$(( ${SSTATE_MB:-0} + 1024 ))
           if [ "$AVAIL_MB" -lt "$NEED_MB" ]; then
-            MSG="only ${AVAIL_MB} MB free on the workspace volume but sstate-cache is ${SSTATE_MB} MB and needs ${NEED_MB} MB for its tarball - this run's built tasks will be discarded and the next run must rebuild them"
+            MSG="only ${AVAIL_MB} MB free on workspace volume but sstate-cache is ${SSTATE_MB} MB (needs ${NEED_MB} MB)"
             echo "::warning::${MSG}"
             {
-              echo "### ⚠️ sstate cache at risk"
+              echo "### sstate cache at risk"
               echo
               echo "$MSG"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload sstate to private Release
+      - name: Upload sstate to Release
         if: success() && steps.build.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1807,8 +1084,6 @@ jobs:
               manifest_path.write_bytes(manifest_bytes)
               manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
 
-              # Switch manifest.txt last: delete old manifest, upload new, verify; on
-              # failure restore the old manifest so the old cache stays usable.
               for asset in list_assets(release_id):
                   if asset.get("name") == "manifest.txt":
                       st, rb = api("DELETE", asset["url"])
@@ -1848,7 +1123,7 @@ jobs:
               summary = os.environ.get("GITHUB_STEP_SUMMARY")
               if summary:
                   with open(summary, "a") as f:
-                      f.write(f"### sstate upload: private Release {tag}\n")
+                      f.write(f"### sstate upload: Release {tag}\n")
                       f.write(f"- parts: {len(parts)}, tar size: {total_size} bytes, tar sha256: `{tar_sha}`\n")
                       f.write(f"- manifest sha256: `{manifest_sha}`\n")
                       f.write(f"- old Release assets deleted: {len(deleted)}\n")
@@ -1861,7 +1136,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "# OpenPLi Wrynose enigma2 build"
+            echo "# OpenPLi Wrynose enigma2 build (native)"
             echo
             echo "| field | value |"
             echo "|---|---|"
@@ -1871,9 +1146,15 @@ jobs:
             echo "| libdreamdvd SRCREV | \`${{ inputs.libdreamdvd_srcrev }}\` |"
             echo "| patch applied | $([ "${{ inputs.skip_patch }}" = "true" ] && echo NO || echo YES) |"
             echo "| openpli-oe-core | \`${OPENPLI_CORE_REF}@${OPENPLI_CORE_SHA}\` |"
-            echo "| oe-core ref | \`${OECORE_REF}\` |"
-            echo "| meta-openembedded ref | \`${META_OE_REF}\` |"
-            echo "| bitbake ref | \`${BITBAKE_REF}\` |"
+            echo "| bitbake | \`2.18.0@${BITBAKE_SHA}\` |"
+            echo "| openembedded-core | \`${OECORE_SHA}\` |"
+            echo "| meta-openembedded | \`${META_OE_SHA}\` |"
+            echo "| python3 | \`3.14.11\` (overlay) |"
+            echo "| glib-2.0 | \`1:2.88.4-r1\` |"
+            echo "| glibc | \`2.43+git0+124e9adcd4-r1\` (build-only, not shipped) |"
+            echo "| media service provider | \`enigma2-plugin-systemplugins-servicehisilicon\` |"
+            echo "| build outcome | \`${{ steps.build.outcome }}\` |"
+            echo "| collect/validate outcome | \`${{ steps.collect.outcome }}\` |"
             echo
             echo "## artifacts"
             echo '```'
@@ -1882,7 +1163,7 @@ jobs:
             echo
             echo "## disk"
             echo '```'
-            df -h / | tail -2
+            df -h / "$GITHUB_WORKSPACE" | tail -3
             echo '```'
           } > report.md
           cat report.md

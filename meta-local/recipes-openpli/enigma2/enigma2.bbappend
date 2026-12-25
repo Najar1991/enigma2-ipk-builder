@@ -1,11 +1,10 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
-# Pinned to latest OpenPLi scarthgap enigma2 commit (2026-12-10).
+# Pinned to the OpenPLi Wrynose feed commit (2026-12-17,
+# 3.14+git22261+4bdbe530+4bdbe5395a-r0).
 # Must be override-qualified: reporefs.conf sets
 #   SRCREV:pn-enigma2 ??= "${AUTOREV}"
-# and an override match takes precedence over a plain SRCREV = assignment,
-# which is why the plain pin resolved to AUTOINC in run 46766948953.
-SRCREV:pn-enigma2 = "99f9db9641f0fe2f5e571d63efe758722fd472f4"
+SRCREV:pn-enigma2 = "4bdbe5395a1fe56b7976f07d03be909643b8b3cb"
 
 # DmxCSA: replace the userspace SoftCSA descrambler (libdvbcsa in
 # csaengine/csasession/servicedvbsoftdecoder, CWs via OSCam DVBAPI
